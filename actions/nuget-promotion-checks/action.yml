@@ -1,0 +1,56 @@
+name: NuGet promotion checks
+description: Audit tagged .NET dependencies and validate the original NuGet packages without rebuilding them.
+inputs:
+  solution:
+    description: Solution or project to audit.
+    required: true
+  packages-directory:
+    description: Directory containing original build packages.
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Validate original packages
+      shell: pwsh
+      env:
+        PROMOTION_PACKAGES: ${{ inputs.packages-directory }}
+        PROMOTION_ACTION_PATH: ${{ github.action_path }}
+      run: |
+        $ErrorActionPreference = 'Stop'
+        & (Join-Path $env:PROMOTION_ACTION_PATH 'check-packages.ps1') -PackagesDirectory $env:PROMOTION_PACKAGES -Repository $env:GITHUB_REPOSITORY -ReportDirectory 'promotion-reports'
+    - name: Audit dependencies (advisory)
+      id: audit
+      continue-on-error: true
+      shell: pwsh
+      env:
+        PROMOTION_SOLUTION: ${{ inputs.solution }}
+        PROMOTION_ACTION_PATH: ${{ github.action_path }}
+      run: |
+        $ErrorActionPreference = 'Stop'
+        try {
+          dotnet restore $env:PROMOTION_SOLUTION --force-evaluate -p:NuGetAudit=true -p:NuGetAuditMode=all -p:NuGetAuditLevel=low 2>&1 | Tee-Object -FilePath 'promotion-reports/restore.log'
+          if ($LASTEXITCODE -ne 0) { throw "Dependency audit restore failed (exit $LASTEXITCODE). See restore.log." }
+          $report = dotnet list $env:PROMOTION_SOLUTION package --vulnerable --include-transitive --format json --output-version 1 --source https://api.nuget.org/v3/index.json 2> 'promotion-reports/dependency-audit.stderr.log'
+          $queryExitCode = $LASTEXITCODE
+          $report | Set-Content -LiteralPath 'promotion-reports/dependency-audit.json' -Encoding utf8
+          if ($queryExitCode -ne 0) { throw "NuGet vulnerability query failed (exit $queryExitCode). See dependency-audit.stderr.log." }
+          & (Join-Path $env:PROMOTION_ACTION_PATH 'check-audit.ps1') -ReportPath 'promotion-reports/dependency-audit.json' | Tee-Object -FilePath 'promotion-reports/audit-status.txt'
+        }
+        catch {
+          $_.Exception.Message | Set-Content -LiteralPath 'promotion-reports/audit-status.txt' -Encoding utf8
+          throw
+        }
+    - name: Report dependency audit
+      if: always() && steps.audit.outcome != 'skipped'
+      shell: pwsh
+      env:
+        AUDIT_OUTCOME: ${{ steps.audit.outcome }}
+      run: |
+        $ErrorActionPreference = 'Stop'
+        $status = Get-Content -LiteralPath 'promotion-reports/audit-status.txt' -Raw
+        $details = [System.Net.WebUtility]::HtmlEncode($status)
+        $summary = "## Dependency audit (advisory)`n`n<pre>$details</pre>`n`nSee promotion security reports for full audit output. Dependency findings and audit errors do not block promotion.`n"
+        $summary | Add-Content -LiteralPath $env:GITHUB_STEP_SUMMARY -Encoding utf8
+        if ($env:AUDIT_OUTCOME -ne 'success') {
+          Write-Output '::warning title=Advisory dependency audit::Vulnerabilities or audit errors were reported. Review the job summary and security reports; promotion remains allowed.'
+        }

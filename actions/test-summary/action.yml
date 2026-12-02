@@ -1,0 +1,18 @@
+name: Test summary
+description: Write a GitHub Actions job summary from VSTest TRX reports.
+inputs:
+  results-directory:
+    description: Directory containing TRX reports, searched recursively.
+    required: false
+    default: TestResults
+runs:
+  using: composite
+  steps:
+    - name: Summarize TRX reports
+      shell: pwsh
+      env:
+        TEST_RESULTS_DIRECTORY: ${{ inputs.results-directory }}
+        TEST_SUMMARY_ACTION_PATH: ${{ github.action_path }}
+      run: |
+        $script = Join-Path $env:TEST_SUMMARY_ACTION_PATH 'write-test-summary.ps1'
+        & $script -ResultsDirectory $env:TEST_RESULTS_DIRECTORY -SummaryPath $env:GITHUB_STEP_SUMMARY

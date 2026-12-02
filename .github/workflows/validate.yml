@@ -1,0 +1,29 @@
+name: Validate shared actions
+
+on:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test-summary:
+    strategy:
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Test TRX summary script
+        shell: pwsh
+        run: ./tests/test-summary.tests.ps1
+      - name: Test promotion package and audit checks
+        shell: pwsh
+        run: ./tests/promotion-checks.tests.ps1
+      - name: Test advisory dependency audit reporting
+        shell: pwsh
+        run: ./tests/promotion-advisory.tests.ps1
+      - name: Test Trusted Publishing configuration
+        shell: pwsh
+        run: ./tests/trusted-publishing.tests.ps1

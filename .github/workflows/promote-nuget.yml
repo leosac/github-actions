@@ -1,0 +1,233 @@
+name: Promote NuGet release
+
+on:
+  workflow_call:
+    inputs:
+      build-run-id:
+        description: Successful tag build run containing the original packages and provenance.
+        type: string
+        required: true
+      tag:
+        description: Exact existing tag to promote.
+        type: string
+        required: true
+      build-workflow:
+        description: Expected build workflow path in the calling repository.
+        type: string
+        default: .github/workflows/build.yml
+      solution:
+        description: Solution or project to audit at the tagged commit.
+        type: string
+        required: true
+      runner:
+        description: Security-check runner (Windows for WPF).
+        type: string
+        default: ubuntu-latest
+      dotnet-version:
+        type: string
+        default: '10.0.x'
+      environment:
+        description: Protected GitHub environment matched by the NuGet Trusted Publishing policy.
+        type: string
+        default: publish
+      nuget-user:
+        description: Nuget.org username (profile name, not email) owning the Trusted Publishing policy.
+        type: string
+        required: true
+      prerelease:
+        description: Mark the GitHub Release as a prerelease.
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  actions: read
+
+concurrency:
+  group: promote-nuget-${{ github.repository }}-${{ inputs.tag }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    outputs:
+      sha: ${{ steps.source.outputs.sha }}
+      attempt: ${{ steps.source.outputs.attempt }}
+    steps:
+      - name: Verify source build and tag
+        id: source
+        uses: actions/github-script@v7
+        env:
+          BUILD_RUN_ID: ${{ inputs.build-run-id }}
+          RELEASE_TAG: ${{ inputs.tag }}
+          BUILD_WORKFLOW: ${{ inputs.build-workflow }}
+        with:
+          script: |
+            if (context.eventName !== 'workflow_dispatch') throw new Error('Promotion requires a manual workflow_dispatch.');
+            if (!/^[1-9][0-9]*$/.test(process.env.BUILD_RUN_ID)) throw new Error('Invalid build run ID.');
+            const runId = Number(process.env.BUILD_RUN_ID);
+            if (!Number.isSafeInteger(runId)) throw new Error('Build run ID exceeds safe integer range.');
+            const {owner, repo} = context.repo;
+            const {data: repository} = await github.rest.repos.get({owner, repo});
+            if (context.ref !== `refs/heads/${repository.default_branch}`) throw new Error('Launch promotion from the default branch.');
+            const {data: run} = await github.rest.actions.getWorkflowRun({owner, repo, run_id: runId});
+            if (run.event !== 'push' || run.status !== 'completed' || run.conclusion !== 'success' || run.path !== process.env.BUILD_WORKFLOW || run.repository.full_name !== `${owner}/${repo}` || run.head_repository.full_name !== `${owner}/${repo}`) {
+              throw new Error('Expected a successful push build from the configured workflow in this repository.');
+            }
+            const {data: ref} = await github.rest.git.getRef({owner, repo, ref: `tags/${process.env.RELEASE_TAG}`});
+            let object = ref.object;
+            for (let depth = 0; object.type === 'tag' && depth < 10; depth++) {
+              object = (await github.rest.git.getTag({owner, repo, tag_sha: object.sha})).data.object;
+            }
+            if (object.type !== 'commit' || object.sha !== run.head_sha) throw new Error('The tag does not point to the selected build commit.');
+            core.setOutput('sha', run.head_sha);
+            core.setOutput('attempt', String(run.run_attempt));
+      - name: Download build provenance
+        uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.build-run-id }}
+          name: build-provenance-attempt-${{ steps.source.outputs.attempt }}
+          path: provenance
+      - name: Verify tag build provenance
+        uses: actions/github-script@v7
+        env:
+          BUILD_RUN_ID: ${{ inputs.build-run-id }}
+          RELEASE_TAG: ${{ inputs.tag }}
+          BUILD_SHA: ${{ steps.source.outputs.sha }}
+          BUILD_ATTEMPT: ${{ steps.source.outputs.attempt }}
+          BUILD_WORKFLOW: ${{ inputs.build-workflow }}
+        with:
+          script: |
+            const fs = require('fs');
+            const p = JSON.parse(fs.readFileSync('provenance/build.json', 'utf8').replace(/^\uFEFF/, ''));
+            const repository = `${context.repo.owner}/${context.repo.repo}`;
+            if (p.repository !== repository || String(p.run_id) !== process.env.BUILD_RUN_ID || String(p.run_attempt) !== process.env.BUILD_ATTEMPT || p.sha !== process.env.BUILD_SHA || p.ref !== `refs/tags/${process.env.RELEASE_TAG}` || p.event !== 'push' || p.workflow_ref !== `${repository}/${process.env.BUILD_WORKFLOW}@${p.ref}`) {
+              throw new Error('Build provenance does not match the selected tag, workflow, commit and run attempt. Rebuild the tag with provenance enabled.');
+            }
+
+  security:
+    needs: verify
+    runs-on: ${{ inputs.runner }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.verify.outputs.sha }}
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: ${{ inputs.dotnet-version }}
+      - name: Download original build packages
+        uses: actions/download-artifact@v4
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.build-run-id }}
+          pattern: nuget-*-attempt-${{ needs.verify.outputs.attempt }}
+          path: promotion-packages
+      - name: Audit dependencies and validate packages
+        uses: leosac/github-actions/actions/nuget-promotion-checks@main
+        with:
+          solution: ${{ inputs.solution }}
+          packages-directory: promotion-packages
+      - name: Upload security reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: promotion-security-reports-attempt-${{ github.run_attempt }}
+          path: promotion-reports
+          if-no-files-found: error
+      - name: Upload checked packages
+        uses: actions/upload-artifact@v4
+        with:
+          name: promotion-checked-packages-attempt-${{ github.run_attempt }}
+          path: promotion-packages
+          if-no-files-found: error
+
+  publish:
+    needs: [verify, security]
+    runs-on: ubuntu-latest
+    environment: ${{ inputs.environment }}
+    permissions:
+      contents: write
+      actions: read
+      id-token: write
+    steps:
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: ${{ inputs.dotnet-version }}
+      - uses: actions/download-artifact@v4
+        with:
+          name: promotion-checked-packages-attempt-${{ github.run_attempt }}
+          path: promotion-packages
+      - uses: actions/download-artifact@v4
+        with:
+          name: promotion-security-reports-attempt-${{ github.run_attempt }}
+          path: promotion-reports
+      - name: Recheck source identity and create draft release
+        id: release
+        uses: actions/github-script@v7
+        env:
+          RELEASE_TAG: ${{ inputs.tag }}
+          BUILD_SHA: ${{ needs.verify.outputs.sha }}
+          BUILD_RUN_ID: ${{ inputs.build-run-id }}
+          BUILD_ATTEMPT: ${{ needs.verify.outputs.attempt }}
+          PRERELEASE: ${{ inputs.prerelease }}
+        with:
+          script: |
+            const {owner, repo} = context.repo;
+            const tag = process.env.RELEASE_TAG;
+            const {data: run} = await github.rest.actions.getWorkflowRun({owner, repo, run_id: Number(process.env.BUILD_RUN_ID)});
+            if (run.conclusion !== 'success' || String(run.run_attempt) !== process.env.BUILD_ATTEMPT || run.head_sha !== process.env.BUILD_SHA) throw new Error('Source build changed during promotion.');
+            let object = (await github.rest.git.getRef({owner, repo, ref: `tags/${tag}`})).data.object;
+            for (let depth = 0; object.type === 'tag' && depth < 10; depth++) object = (await github.rest.git.getTag({owner, repo, tag_sha: object.sha})).data.object;
+            if (object.type !== 'commit' || object.sha !== process.env.BUILD_SHA) throw new Error('Tag moved during promotion.');
+            const releases = await github.paginate(github.rest.repos.listReleases, {owner, repo, per_page: 100});
+            if (releases.some(r => r.tag_name === tag)) throw new Error('A release already exists for this tag. Resolve it explicitly before retrying.');
+            const {data: notes} = await github.rest.repos.generateReleaseNotes({owner, repo, tag_name: tag});
+            const body = `${notes.body}\n\nSource build: https://github.com/${owner}/${repo}/actions/runs/${process.env.BUILD_RUN_ID}\nPromotion: https://github.com/${owner}/${repo}/actions/runs/${context.runId}\nCommit: ${process.env.BUILD_SHA}`;
+            const {data: release} = await github.rest.repos.createRelease({owner, repo, tag_name: tag, name: tag, body, draft: true, prerelease: process.env.PRERELEASE === 'true'});
+            core.setOutput('id', String(release.id));
+      - name: Log in to nuget.org with Trusted Publishing
+        id: nuget-login
+        uses: NuGet/login@v1
+        with:
+          user: ${{ inputs.nuget-user }}
+      - name: Verify hashes and publish to nuget.org
+        shell: pwsh
+        env:
+          NUGET_API_KEY: ${{ steps.nuget-login.outputs.NUGET_API_KEY }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if (-not $env:NUGET_API_KEY) { throw 'NuGet Trusted Publishing login did not return a temporary API key.' }
+          $manifest = Get-Content -LiteralPath 'promotion-reports/packages.json' -Raw | ConvertFrom-Json
+          $files = @(Get-ChildItem -LiteralPath 'promotion-packages' -Filter '*.nupkg' -File -Recurse)
+          if ($files.Count -eq 0 -or $files.Count -ne @($manifest).Count) { throw 'Package manifest count mismatch.' }
+          foreach ($file in $files) {
+            $entry = @($manifest | Where-Object { $_.filename -eq $file.Name })
+            if ($entry.Count -ne 1 -or (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash -ne $entry[0].sha256) { throw "Package hash mismatch: $($file.Name)" }
+          }
+          foreach ($file in $files) {
+            dotnet nuget push $file.FullName --source https://api.nuget.org/v3/index.json --api-key $env:NUGET_API_KEY
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+      - name: Attach packages and reports and publish release
+        uses: actions/github-script@v7
+        env:
+          RELEASE_ID: ${{ steps.release.outputs.id }}
+        with:
+          script: |
+            const fs = require('fs');
+            const path = require('path');
+            const {owner, repo} = context.repo;
+            const release_id = Number(process.env.RELEASE_ID);
+            async function attach(directory) {
+              for (const entry of fs.readdirSync(directory, {withFileTypes: true})) {
+                const file = path.join(directory, entry.name);
+                if (entry.isDirectory()) await attach(file);
+                else await github.rest.repos.uploadReleaseAsset({owner, repo, release_id, name: entry.name, data: fs.readFileSync(file)});
+              }
+            }
+            await attach('promotion-packages');
+            await attach('promotion-reports');
+            const {data: release} = await github.rest.repos.updateRelease({owner, repo, release_id, draft: false});
+            await core.summary.addHeading('Promotion complete').addLink('GitHub Release', release.html_url).write();
