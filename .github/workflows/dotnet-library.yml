@@ -19,8 +19,12 @@ on:
         description: Optional solution or test project to test; defaults to the build solution.
         type: string
         default: ''
+      test-runner:
+        description: Test runner mode (vstest or mtp). MTP requires .NET 10+ and global.json runner configuration.
+        type: string
+        default: vstest
       test-settings:
-        description: Optional runsettings file for the XPlat Code Coverage collector.
+        description: Optional runsettings file for the VSTest XPlat Code Coverage collector; not supported in MTP mode.
         type: string
         default: ''
       package-path:
@@ -41,6 +45,7 @@ jobs:
     env:
       SOLUTION_PATH: ${{ inputs.solution }}
       TEST_TARGET_PATH: ${{ inputs.test-target || inputs.solution }}
+      TEST_RUNNER: ${{ inputs.test-runner }}
       TEST_SETTINGS_PATH: ${{ inputs.test-settings }}
     steps:
       - uses: actions/checkout@v4
@@ -84,17 +89,33 @@ jobs:
         id: test
         shell: pwsh
         run: |
+          $ErrorActionPreference = 'Stop'
           $testArguments = @(
-            $env:TEST_TARGET_PATH,
             '--configuration', 'Release',
             '--no-build', '--no-restore',
             '--verbosity', 'normal',
-            '--collect:XPlat Code Coverage',
-            '--logger', 'trx',
             '--results-directory', 'TestResults'
           )
-          if ($env:TEST_SETTINGS_PATH) {
-            $testArguments += @('--settings', $env:TEST_SETTINGS_PATH)
+          switch ($env:TEST_RUNNER) {
+            'vstest' {
+              $testArguments = @($env:TEST_TARGET_PATH) + $testArguments
+              $testArguments += @('--collect:XPlat Code Coverage', '--logger', 'trx')
+              if ($env:TEST_SETTINGS_PATH) {
+                $testArguments += @('--settings', $env:TEST_SETTINGS_PATH)
+              }
+            }
+            'mtp' {
+              if ($env:TEST_SETTINGS_PATH) {
+                throw 'test-settings is VSTest-only. Configure coverlet.MTP with testconfig.json in each test project instead.'
+              }
+              $targetOption = '--project'
+              if ([System.IO.Path]::GetExtension($env:TEST_TARGET_PATH) -in @('.sln', '.slnx')) {
+                $targetOption = '--solution'
+              }
+              $testArguments = @($targetOption, $env:TEST_TARGET_PATH) + $testArguments
+              $testArguments += @('--coverlet', '--coverlet-output-format', 'cobertura', '--report-trx')
+            }
+            default { throw "Unsupported test-runner '$env:TEST_RUNNER'. Expected vstest or mtp." }
           }
           dotnet test @testArguments
           exit $LASTEXITCODE
@@ -110,8 +131,8 @@ jobs:
           name: test-and-coverage-${{ inputs.runner }}-attempt-${{ github.run_attempt }}
           path: |
             TestResults/**/*.trx
-            TestResults/**/coverage.cobertura.xml
-            TestResults/**/coverage.opencover.xml
+            TestResults/**/coverage.cobertura*.xml
+            TestResults/**/coverage.opencover*.xml
           if-no-files-found: error
 
   publish:

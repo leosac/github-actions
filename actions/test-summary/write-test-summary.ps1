@@ -11,6 +11,13 @@ if ($reports.Count -eq 0) {
 	throw "No TRX reports found in: $ResultsDirectory"
 }
 
+# MTP post-processing retains the originals alongside its merged report.
+$mergedDirectory = Join-Path (Get-Item -LiteralPath $ResultsDirectory).FullName 'merged'
+$originalReports = @($reports | Where-Object {
+	-not $_.FullName.StartsWith($mergedDirectory + [System.IO.Path]::DirectorySeparatorChar, [System.StringComparison]::Ordinal)
+})
+if ($originalReports.Count -gt 0) { $reports = $originalReports }
+
 $total = 0
 $passed = 0
 $failed = 0

@@ -72,6 +72,25 @@ try {
 		throw 'Unescaped test output in summary.'
 	}
 
+	$mergedDirectory = Join-Path $resultsDirectory 'merged'
+	New-Item -ItemType Directory -Path $mergedDirectory | Out-Null
+	Set-Content -LiteralPath (Join-Path $mergedDirectory 'merged-run.trx') -Value $passingReport
+	Set-Content -LiteralPath $summaryPath -Value ''
+	& $script -ResultsDirectory $resultsDirectory -SummaryPath $summaryPath
+	$summary = Get-Content -LiteralPath $summaryPath -Raw
+	Assert-Contains $summary '**2/5 tests passed** | Failed: 2 | Not executed: 1'
+	Assert-Contains $summary 'TRX reports: 2'
+
+	$mergedOnlyDirectory = Join-Path $temporaryDirectory 'merged-only'
+	$mergedOnlyReports = Join-Path $mergedOnlyDirectory 'merged'
+	New-Item -ItemType Directory -Path $mergedOnlyReports | Out-Null
+	Set-Content -LiteralPath (Join-Path $mergedOnlyReports 'merged-run.trx') -Value $failedReport
+	Set-Content -LiteralPath $summaryPath -Value ''
+	& $script -ResultsDirectory $mergedOnlyDirectory -SummaryPath $summaryPath
+	$summary = Get-Content -LiteralPath $summaryPath -Raw
+	Assert-Contains $summary '**1/3 tests passed** | Failed: 2 | Not executed: 0'
+	Assert-Contains $summary 'TRX reports: 1'
+
 	$invalidDirectory = Join-Path $temporaryDirectory 'invalid'
 	New-Item -ItemType Directory -Path $invalidDirectory | Out-Null
 	$invalidPath = Join-Path $invalidDirectory 'invalid.trx'

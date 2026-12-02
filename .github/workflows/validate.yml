@@ -27,3 +27,6 @@ jobs:
       - name: Test Trusted Publishing configuration
         shell: pwsh
         run: ./tests/trusted-publishing.tests.ps1
+      - name: Test runner argument compatibility
+        shell: pwsh
+        run: ./tests/test-runner.tests.ps1
