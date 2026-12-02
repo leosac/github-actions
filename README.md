@@ -73,7 +73,7 @@ All matching packages are archived and published on tags. To run just one test p
 
 ## Manual NuGet promotion
 
-The optional reusable workflow `.github/workflows/promote-nuget.yml` promotes an **existing successful tag build**, without rebuilding its packages. Normal tag builds still publish to GitHub Packages as before. Promotion adds advisory dependency security reports, blocking package integrity checks, nuget.org publication and a GitHub Release.
+The reusable workflow `.github/workflows/promote-nuget.yml` prepares an **existing successful tag build**, without rebuilding its packages. A caller-owned, environment-protected `publish` job invokes the shared `publish-nuget` composite action for nuget.org publication and the GitHub Release. Normal tag builds still publish to GitHub Packages as before. Promotion adds advisory dependency security reports and blocking package integrity checks. Existing callers must migrate to the two-job example below: without `prepare-only: true`, preparation fails explicitly rather than silently skipping publication.
 
 Create a separate caller workflow on the consuming repository's default branch:
 
@@ -112,12 +112,36 @@ jobs:
       runner: ubuntu-latest
       environment: publish
       nuget-user: ${{ vars.NUGET_USER }}
+      prepare-only: true
+  publish:
+    needs: promote
+    if: needs.promote.result == 'success' && needs.promote.outputs.tag != ''
+    runs-on: ubuntu-latest
+    concurrency:
+      group: promote-nuget-tag-${{ github.repository }}-${{ needs.promote.outputs.tag }}
+      cancel-in-progress: false
+    environment: publish
+    permissions:
+      contents: write
+      actions: read
+      id-token: write
+    steps:
+      - name: Publish verified NuGet release
+        uses: leosac/github-actions/actions/publish-nuget@main
+        with:
+          build-run-id: ${{ github.event.workflow_run.id && format('{0}', github.event.workflow_run.id) || inputs.build-run-id }}
+          build-attempt: ${{ needs.promote.outputs.attempt }}
+          build-sha: ${{ needs.promote.outputs.sha }}
+          tag: ${{ needs.promote.outputs.tag }}
+          dotnet-version: '10.0.x'
+          nuget-user: ${{ vars.NUGET_USER }}
+          prerelease: 'false'
 ```
 
 Configure the `publish` **environment in the consuming repository** before running this workflow:
 
-- Set the **repository Actions variable** `NUGET_USER` to the nuget.org username (profile name, not email) owning the Trusted Publishing policy. The caller passes it as the required `nuget-user` input; use a repository variable rather than an environment variable because reusable-workflow inputs are evaluated before the publishing environment is entered.
-- On **nuget.org > Trusted Publishing**, add a GitHub policy for the **consuming repository's owner and name**, the caller's workflow **filename only** (`promote.yml` in this example, not `.github/workflows/promote.yml` or the shared `promote-nuget.yml`), and environment `publish`. Select the appropriate package owner, package ID glob and publish scopes. For WpfApp: owner `leosac`, repository `wpfapp`, workflow `promote.yml`, environment `publish`. See [NuGet Trusted Publishing](https://learn.microsoft.com/en-us/nuget/nuget-org/trusted-publishing).
+- Set the **repository or organization Actions variable** `NUGET_USER` to the nuget.org **username of the person who created the Trusted Publishing policy** (profile name, not email or necessarily the package/policy owner). If it is organization-scoped, allow the consuming repository access. Use an Actions variable rather than an environment-only variable because the preparation input is evaluated before the publishing environment is entered.
+- On **nuget.org > Trusted Publishing**, add a GitHub policy for the **consuming repository's owner and name**, the caller's workflow **filename only** (`promote.yml` in this example, not `.github/workflows/promote.yml` or the shared `promote-nuget.yml`), and environment `publish`. Select the appropriate package owner, package ID glob and publish scopes. For WpfApp: owner `leosac`, repository `wpfapp`, workflow `promote.yml`, environment `publish`. See [NuGet Trusted Publishing](https://learn.microsoft.com/en-us/nuget/nuget-org/trusted-publishing). NuGet currently rejects OIDC login inside a reusable workflow from another repository because it validates `job_workflow_ref`; the caller-owned publish job and composite action are essential ([NuGet/NuGetGallery#11000](https://github.com/NuGet/NuGetGallery/issues/11000)). Do not replace that job with a cross-repository reusable publishing workflow.
 - No long-lived API-key secret is required. The protected publishing job uses `NuGet/login@v1.2.0` to exchange a GitHub OIDC token for a temporary API key immediately before pushing. The temporary key is valid for one hour; login or policy errors block publication without falling back to a stored key. The caller must grant `id-token: write`; only the reusable workflow's publishing job requests it. Remove any old `NUGET_API_KEY` secret and revoke the old API key after confirming a successful Trusted Publishing run.
 - Under **Settings > Environments > publish > Required reviewers**, select the release approver(s), and configure deployment branch restrictions for the default branch. The `workflow_run` path checks that a required-reviewer rule with at least one reviewer exists and fails explicitly if it is missing or cannot be read; it must not silently publish automatically. Merely naming an environment does **not** configure reviewers. GitHub plan/repository visibility may limit reviewer protection features; if unavailable, omit `workflow_run` and keep the explicit `workflow_dispatch` fallback. Protect the caller and shared workflow branches; review their changes as publishing code.
 - Package `RepositoryUrl` must identify the consuming repository. Versions must already be correct in the original build; the workflow neither rewrites versions nor rebuilds packages. All packages must be publishable to nuget.org under the configured Trusted Publishing policy. Private repositories may require a first successful publication within the policy's seven-day activation window; check its status on nuget.org.
@@ -126,13 +150,13 @@ After a successful tag **Build**, **Promote release** starts automatically using
 
 For an older eligible build or a prerelease, the fallback remains **Actions > Promote release > Run workflow** on the default branch: supply the source run ID/tag (and `prerelease` if exposed by the caller). Remove the `workflow_run` trigger for manual-only operation. Cancel an existing waiting promotion before launching an alternative for that build; preparation is serialized by build ID and publishing by verified tag. Package validation and all identity checks still apply. Automatic preparation uses `prerelease: false`; use the fallback if a GitHub prerelease is desired.
 
-Optional reusable inputs: `tag` (inferred from provenance when omitted; checked for an exact match when supplied), `build-workflow` (default `.github/workflows/build.yml`), `dotnet-version` (`10.0.x`; install all target runtimes), `runner` (`ubuntu-latest`; use Windows for WPF), `environment` (`publish`) and `prerelease` (`false`, controls GitHub Release status only; NuGet prerelease status comes from the package version). `build-run-id`, `solution` and `nuget-user` remain required. Source provenance artifacts must still be retained; this does not add an archive fallback.
+Preparation inputs: `tag` (inferred from provenance when omitted; checked for an exact match when supplied), `build-workflow` (default `.github/workflows/build.yml`), `dotnet-version` (`10.0.x`; install all target runtimes), `runner` (`ubuntu-latest`; use Windows for WPF), and `environment` (`publish`). `build-run-id`, `solution`, `nuget-user` and `prepare-only: true` are required for migrated callers. The workflow outputs verified `tag`, `sha` and `attempt`; the caller passes those to the publishing action only after successful preparation. Set `prerelease` on the action (GitHub Release status only; NuGet prerelease status comes from the package version). Source provenance artifacts must still be retained; this does not add an archive fallback.
 
 The workflow verifies the source run's repository, workflow path, success, push event, commit, tag and run attempt. The build's provenance must confirm a **tag push**, not a branch push on the same commit. It also checks annotated tags and rechecks the tag/run immediately before release creation. No restriction is imposed on the tag commit's branch history. Builds created before provenance support, expired/missing artifacts and changed tags are rejected; make a fresh tag build with this shared workflow first. Do not rerun only a subset of source/promotion jobs: rerun the entire workflow so its attempt-specific artifacts stay together.
 
 Dependency audits run without nuget.org credentials and use NuGet's vulnerability database to audit **direct and transitive dependencies**. All reported severities and audit errors (including restore/query failures or malformed reports) are **advisory**: they appear in a warning annotation, job summary and retained reports but do not fail promotion. An incomplete audit is reported as an error, never as a clean result. Package integrity and provenance checks remain blocking. Original `.nupkg` files are inspected without executing them, checking package identities, unique filenames and repository metadata, and recording SHA256 hashes. The credentialed Ubuntu job verifies these hashes before publishing. Reports (`dependency-audit.json`, restore log and package hash manifest) are retained as promotion artifacts and attached to the release. This is software-composition analysis, not a penetration test, malware scan or full OWASP assessment; no application is deployed or probed. Restore evaluates project build files, so only promote reviewed tags. The audit uses the dependency graph restored from the tagged source, not a reconstruction from each archived package's nuspec; floating dependencies can resolve differently from the original build. Pin dependency versions and commit lock files to improve reproducibility. Missing vulnerability entries are not proof that code is secure.
 
-A draft GitHub Release is created with automatically generated release notes (customizable with the consuming repository's `.github/release.yml`), source build/promotion links and commit. Once nuget.org pushes succeed, the exact packages and security reports are attached and the release is published. There are **no automatic duplicate-version skips**: any push failure blocks completion. Multi-package publication is not transactional; a failure can leave some packages published and a draft release. Review that state and recover explicitly before retrying; an existing release for the tag intentionally blocks a blind rerun. Nuget.org publication cannot be rolled back by deleting the GitHub Release.
+A draft GitHub Release is created with automatically generated release notes (customizable with the consuming repository's `.github/release.yml`), source build/promotion links and commit. Once nuget.org pushes succeed, the exact packages and security reports are attached and the release is published. There are **no automatic duplicate-version skips**: any push failure blocks completion. Multi-package publication is not transactional; a failure can leave some packages published and a draft release. Review that state and recover explicitly before retrying; an existing release for the tag intentionally blocks a blind rerun. In particular, an OIDC login failure occurs after draft creation: confirm that no package version was published and remove or resolve the draft manually before starting a new full promotion. Nuget.org publication cannot be rolled back by deleting the GitHub Release.
 
 Only NuGet artifacts are supported initially. Missing packages fail explicitly; other artifact publishers can be added as separate reusable promotion workflows later. Once promoted, release assets remain independent of Actions artifact expiration, while pre-promotion builds must still have their retained Actions artifacts available. This workflow does not configure artifact retention or an archive fallback.
 

@@ -24,7 +24,7 @@ function fixture(eventName = 'workflow_run') {
   const calls = [];
   const env = {
     BUILD_RUN_ID: '123', RELEASE_TAG: '', BUILD_SHA: 'commit', BUILD_ATTEMPT: '2',
-    BUILD_WORKFLOW: '.github/workflows/build.yml', PROMOTION_ENVIRONMENT: 'publish'
+    BUILD_WORKFLOW: '.github/workflows/build.yml', PROMOTION_ENVIRONMENT: 'publish', PREPARE_ONLY: 'true'
   };
   const context = {
     eventName, ref: 'refs/heads/main', repo: { owner: 'leosac', repo: 'library' },
@@ -100,6 +100,7 @@ test('manual dispatch remains supported without changing its approval requiremen
 });
 
 for (const [name, change, error] of [
+  ['unmigrated caller', f => { f.env.PREPARE_ONLY = 'false'; }, /caller-owned publish job/],
   ['unsupported event', f => { f.context.eventName = 'push'; }, /requires workflow_dispatch or workflow_run/],
   ['invalid ID', f => { f.env.BUILD_RUN_ID = 'bad'; }, /Invalid build run ID/],
   ['unsafe numeric ID', f => { f.env.BUILD_RUN_ID = '9007199254740993'; }, /safe integer/],
@@ -164,13 +165,13 @@ test('annotated tags resolve to the verified commit', async () => {
   assert.ok(f.calls.includes('annotated-tag'));
 });
 
-test('publishing uses the verified tag and remains behind the environment and audit jobs', () => {
+test('preparation exports verified identity and publishing action retains integrity guards', () => {
   assert.match(workflow, /tag: \$\{\{ steps\.provenance\.outputs\.tag \}\}/);
+  assert.match(workflow, /value: \$\{\{ jobs\.verify\.outputs\.tag \}\}/);
   assert.match(workflow, /if: needs\.verify\.outputs\.tag != ''/);
-  const publish = workflow.split(/^  publish:/m)[1];
-  assert.match(publish, /needs: \[verify, security\]/);
-  assert.match(publish, /environment: \$\{\{ inputs\.environment \}\}/);
-  assert.match(publish, /RELEASE_TAG: \$\{\{ needs\.verify\.outputs\.tag \}\}/);
+  assert.doesNotMatch(workflow, /^  publish:/m);
+  const publish = fs.readFileSync(path.join(__dirname, '..', 'actions', 'publish-nuget', 'action.yml'), 'utf8');
+  assert.match(publish, /RELEASE_TAG: \$\{\{ inputs\.tag \}\}/);
   assert.match(publish, /Source build changed during promotion/);
   assert.match(publish, /Tag moved during promotion/);
   assert.match(publish, /Package hash mismatch/);

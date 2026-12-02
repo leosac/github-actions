@@ -1,0 +1,106 @@
+name: Publish verified NuGet release
+description: Publish checked packages from a caller-owned, environment-protected job using NuGet Trusted Publishing.
+inputs:
+  build-run-id:
+    description: Verified original build run ID.
+    required: true
+  build-attempt:
+    description: Verified original build attempt.
+    required: true
+  build-sha:
+    description: Verified original build commit.
+    required: true
+  tag:
+    description: Verified release tag.
+    required: true
+  dotnet-version:
+    description: SDK versions to install for publication.
+    required: true
+  nuget-user:
+    description: NuGet username of the trusted policy creator.
+    required: true
+  prerelease:
+    description: Whether the GitHub Release is a prerelease.
+    required: true
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-dotnet@v6.1.0
+      with:
+        dotnet-version: ${{ inputs.dotnet-version }}
+    - uses: actions/download-artifact@v8.0.2
+      with:
+        name: promotion-checked-packages-attempt-${{ github.run_attempt }}
+        path: promotion-packages
+    - uses: actions/download-artifact@v8.0.2
+      with:
+        name: promotion-security-reports-attempt-${{ github.run_attempt }}
+        path: promotion-reports
+    - name: Recheck source identity and create draft release
+      id: release
+      uses: actions/github-script@v9.0.0
+      env:
+        RELEASE_TAG: ${{ inputs.tag }}
+        BUILD_SHA: ${{ inputs.build-sha }}
+        BUILD_RUN_ID: ${{ inputs.build-run-id }}
+        BUILD_ATTEMPT: ${{ inputs.build-attempt }}
+        PRERELEASE: ${{ inputs.prerelease }}
+      with:
+        script: |
+          const {owner, repo} = context.repo;
+          const tag = process.env.RELEASE_TAG;
+          const {data: run} = await github.rest.actions.getWorkflowRun({owner, repo, run_id: Number(process.env.BUILD_RUN_ID)});
+          if (run.conclusion !== 'success' || String(run.run_attempt) !== process.env.BUILD_ATTEMPT || run.head_sha !== process.env.BUILD_SHA) throw new Error('Source build changed during promotion.');
+          let object = (await github.rest.git.getRef({owner, repo, ref: `tags/${tag}`})).data.object;
+          for (let depth = 0; object.type === 'tag' && depth < 10; depth++) object = (await github.rest.git.getTag({owner, repo, tag_sha: object.sha})).data.object;
+          if (object.type !== 'commit' || object.sha !== process.env.BUILD_SHA) throw new Error('Tag moved during promotion.');
+          const releases = await github.paginate(github.rest.repos.listReleases, {owner, repo, per_page: 100});
+          if (releases.some(r => r.tag_name === tag)) throw new Error('A release already exists for this tag. Resolve it explicitly before retrying.');
+          const {data: notes} = await github.rest.repos.generateReleaseNotes({owner, repo, tag_name: tag});
+          const body = `${notes.body}\n\nSource build: https://github.com/${owner}/${repo}/actions/runs/${process.env.BUILD_RUN_ID}\nPromotion: https://github.com/${owner}/${repo}/actions/runs/${context.runId}\nCommit: ${process.env.BUILD_SHA}`;
+          const {data: release} = await github.rest.repos.createRelease({owner, repo, tag_name: tag, name: tag, body, draft: true, prerelease: process.env.PRERELEASE === 'true'});
+          core.setOutput('id', String(release.id));
+    - name: Log in to nuget.org with Trusted Publishing
+      id: nuget-login
+      uses: NuGet/login@v1.2.0
+      with:
+        user: ${{ inputs.nuget-user }}
+    - name: Verify hashes and publish to nuget.org
+      shell: pwsh
+      env:
+        NUGET_API_KEY: ${{ steps.nuget-login.outputs.NUGET_API_KEY }}
+      run: |
+        $ErrorActionPreference = 'Stop'
+        if (-not $env:NUGET_API_KEY) { throw 'NuGet Trusted Publishing login did not return a temporary API key.' }
+        $manifest = Get-Content -LiteralPath 'promotion-reports/packages.json' -Raw | ConvertFrom-Json
+        $files = @(Get-ChildItem -LiteralPath 'promotion-packages' -Filter '*.nupkg' -File -Recurse)
+        if ($files.Count -eq 0 -or $files.Count -ne @($manifest).Count) { throw 'Package manifest count mismatch.' }
+        foreach ($file in $files) {
+          $entry = @($manifest | Where-Object { $_.filename -eq $file.Name })
+          if ($entry.Count -ne 1 -or (Get-FileHash -LiteralPath $file.FullName -Algorithm SHA256).Hash -ne $entry[0].sha256) { throw "Package hash mismatch: $($file.Name)" }
+        }
+        foreach ($file in $files) {
+          dotnet nuget push $file.FullName --source https://api.nuget.org/v3/index.json --api-key $env:NUGET_API_KEY
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+        }
+    - name: Attach packages and reports and publish release
+      uses: actions/github-script@v9.0.0
+      env:
+        RELEASE_ID: ${{ steps.release.outputs.id }}
+      with:
+        script: |
+          const fs = require('fs');
+          const path = require('path');
+          const {owner, repo} = context.repo;
+          const release_id = Number(process.env.RELEASE_ID);
+          async function attach(directory) {
+            for (const entry of fs.readdirSync(directory, {withFileTypes: true})) {
+              const file = path.join(directory, entry.name);
+              if (entry.isDirectory()) await attach(file);
+              else await github.rest.repos.uploadReleaseAsset({owner, repo, release_id, name: entry.name, data: fs.readFileSync(file)});
+            }
+          }
+          await attach('promotion-packages');
+          await attach('promotion-reports');
+          const {data: release} = await github.rest.repos.updateRelease({owner, repo, release_id, draft: false});
+          await core.summary.addHeading('Promotion complete').addLink('GitHub Release', release.html_url).write();

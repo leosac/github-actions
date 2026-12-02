@@ -1,18 +1,17 @@
 $ErrorActionPreference = 'Stop'
 $workflow = Get-Content -LiteralPath (Join-Path $PSScriptRoot '..\.github\workflows\promote-nuget.yml') -Raw
-$publish = ($workflow -split '(?m)^  publish:')[1]
-$beforePublish = ($workflow -split '(?m)^  publish:')[0]
-if ($workflow -match 'secrets\.NUGET_API_KEY' -or $beforePublish -match 'id-token: write' -or $publish -notmatch 'id-token: write') {
-	throw 'Only the publishing job may request OIDC; stored API keys must not be used.'
+$publish = Get-Content -LiteralPath (Join-Path $PSScriptRoot '..\actions\publish-nuget\action.yml') -Raw
+if ($workflow -match 'secrets\.NUGET_API_KEY' -or $workflow -match 'id-token: write' -or $publish -match 'secrets\.NUGET_API_KEY') {
+	throw 'Only the caller-owned publishing job may request OIDC; stored API keys must not be used.'
 }
-if ($workflow -notmatch '(?s)nuget-user:.*?required: true' -or $publish -notmatch 'uses: NuGet/login@v1' -or $publish -notmatch 'user: \$\{\{ inputs.nuget-user \}\}' -or $publish -notmatch 'NUGET_API_KEY: \$\{\{ steps.nuget-login.outputs.NUGET_API_KEY \}\}') {
+if ($publish -notmatch '(?s)nuget-user:.*?required: true' -or $publish -notmatch 'uses: NuGet/login@v1' -or $publish -notmatch 'user: \$\{\{ inputs.nuget-user \}\}' -or $publish -notmatch 'NUGET_API_KEY: \$\{\{ steps.nuget-login.outputs.NUGET_API_KEY \}\}') {
 	throw 'Missing Trusted Publishing input, login or temporary key wiring.'
 }
-$sections = $publish -split '(?m)^      - name: '
+$sections = $publish -split '(?m)^    - name: '
 $push = @($sections | Where-Object { $_ -match '^Verify hashes and publish' })[0]
-$match = [regex]::Match($push, '(?s)        run: \|\r?\n(.*)')
+$match = [regex]::Match($push, '(?s)      run: \|\r?\n(.*)')
 if (-not $match.Success) { throw 'Missing publish script.' }
-$pushScript = $match.Groups[1].Value -replace '(?m)^          ', ''
+$pushScript = $match.Groups[1].Value -replace '(?m)^        ', ''
 if ($publish.IndexOf('uses: NuGet/login@v1') -gt $publish.IndexOf('name: Verify hashes and publish')) { throw 'Login must precede publication.' }
 $temporaryDirectory = Join-Path ([System.IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString())
 New-Item -ItemType Directory -Path $temporaryDirectory | Out-Null
