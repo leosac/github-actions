@@ -5,6 +5,7 @@ const { test } = require('node:test');
 
 const workflowsDirectory = path.join(__dirname, '..', '.github', 'workflows');
 const workflow = fs.readFileSync(path.join(workflowsDirectory, 'promote-nuget.yml'), 'utf8');
+const publish = fs.readFileSync(path.join(__dirname, '..', 'actions', 'publish-nuget', 'action.yml'), 'utf8');
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
 
 function scriptFor(name) {
@@ -170,9 +171,73 @@ test('preparation exports verified identity and publishing action retains integr
   assert.match(workflow, /value: \$\{\{ jobs\.verify\.outputs\.tag \}\}/);
   assert.match(workflow, /if: needs\.verify\.outputs\.tag != ''/);
   assert.doesNotMatch(workflow, /^  publish:/m);
-  const publish = fs.readFileSync(path.join(__dirname, '..', 'actions', 'publish-nuget', 'action.yml'), 'utf8');
   assert.match(publish, /RELEASE_TAG: \$\{\{ inputs\.tag \}\}/);
   assert.match(publish, /Source build changed during promotion/);
   assert.match(publish, /Tag moved during promotion/);
   assert.match(publish, /Package hash mismatch/);
+});
+
+const attachmentSection = publish.split(/^    - name: /m).find(value => value.startsWith('Attach packages and reports and publish release'));
+assert.ok(attachmentSection, 'Missing release attachment step');
+const attachmentMatch = attachmentSection.match(/^        script: \|\r?\n((?: {10}[^\r\n]*(?:\r?\n|$)|[ \t]*\r?\n)*)/m);
+assert.ok(attachmentMatch, 'Missing release attachment script');
+const attachRelease = new AsyncFunction('github', 'context', 'core', 'require', 'process', attachmentMatch[1].replace(/^ {10}/gm, ''));
+
+function attachmentFixture({ emptyPackage = false, failUpload = false } = {}) {
+  const calls = [];
+  const notices = [];
+  const files = {
+    'promotion-packages/package.nupkg': emptyPackage ? '' : 'package bytes',
+    'promotion-reports/nested/dependency-audit.stderr.log': '',
+    'promotion-reports/packages.json': 'manifest'
+  };
+  const directories = {
+    'promotion-packages': [['package.nupkg', false]],
+    'promotion-reports': [['nested', true], ['packages.json', false]],
+    'promotion-reports/nested': [['dependency-audit.stderr.log', false]]
+  };
+  const mockFs = {
+    readdirSync(directory) {
+      return directories[directory.replaceAll('\\', '/')].map(([name, isDirectory]) => ({ name, isDirectory: () => isDirectory }));
+    },
+    readFileSync(file) { return Buffer.from(files[file.replaceAll('\\', '/')]); }
+  };
+  const github = { rest: { repos: {
+    async uploadReleaseAsset(args) {
+      calls.push(['upload', args.name, args.data.toString()]);
+      if (failUpload) throw new Error('upload failed');
+    },
+    async updateRelease(args) { calls.push(['publish', args.draft]); return { data: { html_url: 'release-url' } }; }
+  } } };
+  const core = {
+    notice(message) { notices.push(message); },
+    summary: { addHeading() { return this; }, addLink() { return this; }, async write() { calls.push(['summary']); } }
+  };
+  const mockRequire = name => name === 'fs' ? mockFs : require(name);
+  return { calls, notices, run: () => attachRelease(github, { repo: { owner: 'owner', repo: 'repo' } }, core, mockRequire, { env: { RELEASE_ID: '123' } }) };
+}
+
+test('publishes the release with nonempty assets and explicitly skips empty reports', async () => {
+  const f = attachmentFixture();
+  await f.run();
+  assert.deepEqual(f.calls, [
+    ['upload', 'package.nupkg', 'package bytes'],
+    ['upload', 'packages.json', 'manifest'],
+    ['publish', false],
+    ['summary']
+  ]);
+  assert.equal(f.notices.length, 1);
+  assert.match(f.notices[0], /Skipping empty release report: .*dependency-audit\.stderr\.log/);
+});
+
+test('rejects empty package assets instead of publishing the release', async () => {
+  const f = attachmentFixture({ emptyPackage: true });
+  await assert.rejects(f.run(), /Cannot attach empty package asset/);
+  assert.deepEqual(f.calls, []);
+});
+
+test('release attachment failures prevent release publication', async () => {
+  const f = attachmentFixture({ failUpload: true });
+  await assert.rejects(f.run(), /upload failed/);
+  assert.deepEqual(f.calls, [['upload', 'package.nupkg', 'package bytes']]);
 });

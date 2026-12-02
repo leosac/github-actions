@@ -93,14 +93,22 @@ runs:
           const path = require('path');
           const {owner, repo} = context.repo;
           const release_id = Number(process.env.RELEASE_ID);
-          async function attach(directory) {
+          async function attach(directory, allowEmpty) {
             for (const entry of fs.readdirSync(directory, {withFileTypes: true})) {
               const file = path.join(directory, entry.name);
-              if (entry.isDirectory()) await attach(file);
-              else await github.rest.repos.uploadReleaseAsset({owner, repo, release_id, name: entry.name, data: fs.readFileSync(file)});
+              if (entry.isDirectory()) await attach(file, allowEmpty);
+              else {
+                const data = fs.readFileSync(file);
+                if (data.length === 0) {
+                  if (!allowEmpty) throw new Error(`Cannot attach empty package asset: ${file}`);
+                  core.notice(`Skipping empty release report: ${file}`);
+                  continue;
+                }
+                await github.rest.repos.uploadReleaseAsset({owner, repo, release_id, name: entry.name, data});
+              }
             }
           }
-          await attach('promotion-packages');
-          await attach('promotion-reports');
+          await attach('promotion-packages', false);
+          await attach('promotion-reports', true);
           const {data: release} = await github.rest.repos.updateRelease({owner, repo, release_id, draft: false});
           await core.summary.addHeading('Promotion complete').addLink('GitHub Release', release.html_url).write();
