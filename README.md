@@ -41,7 +41,7 @@ jobs:
 
 Projects must generate packages during build (`GeneratePackageOnBuild=true`). The default `vstest` mode requires a VSTest-compatible test SDK and `coverlet.collector`. With no runsettings, Coverlet's default Cobertura format is collected; use runsettings to request OpenCover or exclude generated code. Once published and accessible on a configured feed, [Leosac.Tests](https://github.com/leosac/mstest) can provide shared project-level settings: reference it from each test project and omit `test-settings` so the workflow does not override them. No implicit coverage threshold is enforced.
 
-For Microsoft.Testing.Platform, set `test-runner: mtp`, use .NET SDK 10 or later, and select `Microsoft.Testing.Platform` in the caller's `global.json` (`test.runner`). Every targeted test project must use MTP and reference `coverlet.MTP` (not `coverlet.collector`) and `Microsoft.Testing.Extensions.TrxReport`. The workflow uses `--coverlet --coverlet-output-format cobertura --report-trx`, retaining timestamped coverage reports for each run. Configure exclusions with Coverlet's `testconfig.json` in each test project; VSTest collector runsettings are not translated. Omit `test-settings` in this mode. Install all target runtimes through the multiline `dotnet-version` input, for example:
+For Microsoft.Testing.Platform, set `test-runner: mtp`, use .NET SDK 10 or later, and select `Microsoft.Testing.Platform` in the caller's `global.json` (`test.runner`). Every targeted test project must use MTP and reference `coverlet.MTP` (not `coverlet.collector`) and `Microsoft.Testing.Extensions.TrxReport`. The workflow uses `--coverlet --coverlet-output-format cobertura --report-trx`, retaining timestamped coverage reports for each run. Reference `Leosac.Tests` 0.2.0 or later for shared MTP coverage defaults, or provide a complete Coverlet `testconfig.json` in each test project for custom exclusions. Project configs replace rather than merge with package defaults; VSTest collector runsettings are not translated. Omit `test-settings` in this mode. Install all target runtimes through the multiline `dotnet-version` input, for example:
 
 ```yaml
       dotnet-version: |
@@ -80,14 +80,17 @@ Create a separate caller workflow on the consuming repository's default branch:
 ```yaml
 name: Promote release
 on:
+  workflow_run:
+    workflows: [Build]
+    types: [completed]
   workflow_dispatch:
     inputs:
       build-run-id:
-        description: Successful tag build run ID
+        description: Successful tag build run ID (manual fallback)
         required: true
         type: string
       tag:
-        description: Existing tag to promote
+        description: Existing tag to promote (manual fallback)
         required: true
         type: string
 permissions:
@@ -96,10 +99,15 @@ permissions:
   id-token: write
 jobs:
   promote:
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (github.event.workflow_run.conclusion == 'success' &&
+       github.event.workflow_run.event == 'push' &&
+       github.event.workflow_run.head_repository.full_name == github.repository)
     uses: leosac/github-actions/.github/workflows/promote-nuget.yml@main
     with:
-      build-run-id: ${{ inputs.build-run-id }}
-      tag: ${{ inputs.tag }}
+      build-run-id: ${{ github.event.workflow_run.id && format('{0}', github.event.workflow_run.id) || inputs.build-run-id }}
+      tag: ${{ inputs.tag || '' }}
       solution: Product.sln
       runner: ubuntu-latest
       environment: publish
@@ -110,13 +118,15 @@ Configure the `publish` **environment in the consuming repository** before runni
 
 - Set the **repository Actions variable** `NUGET_USER` to the nuget.org username (profile name, not email) owning the Trusted Publishing policy. The caller passes it as the required `nuget-user` input; use a repository variable rather than an environment variable because reusable-workflow inputs are evaluated before the publishing environment is entered.
 - On **nuget.org > Trusted Publishing**, add a GitHub policy for the **consuming repository's owner and name**, the caller's workflow **filename only** (`promote.yml` in this example, not `.github/workflows/promote.yml` or the shared `promote-nuget.yml`), and environment `publish`. Select the appropriate package owner, package ID glob and publish scopes. For WpfApp: owner `leosac`, repository `wpfapp`, workflow `promote.yml`, environment `publish`. See [NuGet Trusted Publishing](https://learn.microsoft.com/en-us/nuget/nuget-org/trusted-publishing).
-- No long-lived API-key secret is required. The protected publishing job uses `NuGet/login@v1` to exchange a GitHub OIDC token for a temporary API key immediately before pushing. The temporary key is valid for one hour; login or policy errors block publication without falling back to a stored key. The caller must grant `id-token: write`; only the reusable workflow's publishing job requests it. Remove any old `NUGET_API_KEY` secret and revoke the old API key after confirming a successful Trusted Publishing run.
-- Configure required reviewers and deployment branch restrictions for the default branch. Merely naming an environment does **not** configure reviewers automatically, and plan/repository visibility may limit environment protection features. Protect the caller and shared workflow branches; review their changes as publishing code.
+- No long-lived API-key secret is required. The protected publishing job uses `NuGet/login@v1.2.0` to exchange a GitHub OIDC token for a temporary API key immediately before pushing. The temporary key is valid for one hour; login or policy errors block publication without falling back to a stored key. The caller must grant `id-token: write`; only the reusable workflow's publishing job requests it. Remove any old `NUGET_API_KEY` secret and revoke the old API key after confirming a successful Trusted Publishing run.
+- Under **Settings > Environments > publish > Required reviewers**, select the release approver(s), and configure deployment branch restrictions for the default branch. The `workflow_run` path checks that a required-reviewer rule with at least one reviewer exists and fails explicitly if it is missing or cannot be read; it must not silently publish automatically. Merely naming an environment does **not** configure reviewers. GitHub plan/repository visibility may limit reviewer protection features; if unavailable, omit `workflow_run` and keep the explicit `workflow_dispatch` fallback. Protect the caller and shared workflow branches; review their changes as publishing code.
 - Package `RepositoryUrl` must identify the consuming repository. Versions must already be correct in the original build; the workflow neither rewrites versions nor rebuilds packages. All packages must be publishable to nuget.org under the configured Trusted Publishing policy. Private repositories may require a first successful publication within the policy's seven-day activation window; check its status on nuget.org.
 
-In **Actions > Promote release > Run workflow**, select the default branch and enter the tag and original Build run ID (the number in its Actions URL). This is a separate manual workflow, not a button attached directly to the build. Review the advisory dependency audit results, then approve the environment deployment if configured. Package validation must still pass.
+After a successful tag **Build**, **Promote release** starts automatically using that exact build ID/attempt and derives the tag from its verified provenance. Ordinary branch builds skip the audit/publish jobs; failed, PR and fork builds are excluded. Once the audit/package checks finish, open the **Promote release** run, select **Review deployments**, select `publish`, then **Approve and deploy**. This is the manual promotion action: no build ID or tag is typed, and the original packages are not rebuilt. The build remains completed successfully while the separate promotion run waits. GitHub does not provide an arbitrary manual-job button in the completed build graph or matrix; environment approval is the native equivalent. The caller workflow must be on the default branch, and `workflows: [Build]` must match the source workflow's `name`, not its filename.
 
-Optional reusable inputs: `build-workflow` (default `.github/workflows/build.yml`), `dotnet-version` (`10.0.x`), `runner` (`ubuntu-latest`; use Windows for WPF), `environment` (`publish`) and `prerelease` (`false`, controls GitHub Release status only; NuGet prerelease status comes from the package version).
+For an older eligible build or a prerelease, the fallback remains **Actions > Promote release > Run workflow** on the default branch: supply the source run ID/tag (and `prerelease` if exposed by the caller). Remove the `workflow_run` trigger for manual-only operation. Cancel an existing waiting promotion before launching an alternative for that build; preparation is serialized by build ID and publishing by verified tag. Package validation and all identity checks still apply. Automatic preparation uses `prerelease: false`; use the fallback if a GitHub prerelease is desired.
+
+Optional reusable inputs: `tag` (inferred from provenance when omitted; checked for an exact match when supplied), `build-workflow` (default `.github/workflows/build.yml`), `dotnet-version` (`10.0.x`; install all target runtimes), `runner` (`ubuntu-latest`; use Windows for WPF), `environment` (`publish`) and `prerelease` (`false`, controls GitHub Release status only; NuGet prerelease status comes from the package version). `build-run-id`, `solution` and `nuget-user` remain required. Source provenance artifacts must still be retained; this does not add an archive fallback.
 
 The workflow verifies the source run's repository, workflow path, success, push event, commit, tag and run attempt. The build's provenance must confirm a **tag push**, not a branch push on the same commit. It also checks annotated tags and rechecks the tag/run immediately before release creation. No restriction is imposed on the tag commit's branch history. Builds created before provenance support, expired/missing artifacts and changed tags are rejected; make a fresh tag build with this shared workflow first. Do not rerun only a subset of source/promotion jobs: rerun the entire workflow so its attempt-specific artifacts stay together.
 
@@ -149,7 +159,7 @@ Push this repository's changes to `main` **before** merging consumers that refer
 
 Initial consumers and the workflows' internal composite-action references use `@main`. For stable releases, first commit the composite actions, then pin their references inside `dotnet-library.yml` and `promote-nuget.yml` to that commit SHA (or action-specific release tags). Finally release/version the reusable workflows and update consumers to their SHAs or release tags. Pinning only an outer workflow while its internal action still uses `@main` does not freeze all behavior. Do not assume a `v1` tag exists until it has been published.
 
-Validate the scripts locally with PowerShell:
+Validate the scripts locally with PowerShell and Node.js (18 or later):
 
 ```powershell
 .\tests\test-summary.tests.ps1
@@ -157,6 +167,7 @@ Validate the scripts locally with PowerShell:
 .\tests\promotion-advisory.tests.ps1
 .\tests\trusted-publishing.tests.ps1
 .\tests\test-runner.tests.ps1
+node --test .\tests\promotion-trigger.tests.cjs
 ```
 
 This repository's validation workflow runs those checks on Windows and Ubuntu. GitHub-hosted execution of the reusable workflow and publishing must be confirmed from a consuming repository after rollout.

@@ -14,7 +14,9 @@ jobs:
         os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7.0.1
+      - name: Test promotion trigger and approval guards
+        run: node --test tests/promotion-trigger.tests.cjs
       - name: Test TRX summary script
         shell: pwsh
         run: ./tests/test-summary.tests.ps1

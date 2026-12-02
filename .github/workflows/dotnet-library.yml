@@ -48,8 +48,8 @@ jobs:
       TEST_RUNNER: ${{ inputs.test-runner }}
       TEST_SETTINGS_PATH: ${{ inputs.test-settings }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/checkout@v7.0.1
+      - uses: actions/setup-dotnet@v6.1.0
         with:
           dotnet-version: ${{ inputs.dotnet-version }}
       - name: Restore
@@ -74,13 +74,13 @@ jobs:
             workflow_ref = $env:BUILD_WORKFLOW_REF
           } | ConvertTo-Json | Set-Content -LiteralPath 'build-provenance/build.json' -Encoding utf8
       - name: Upload build provenance
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: build-provenance-attempt-${{ github.run_attempt }}
           path: build-provenance/build.json
           if-no-files-found: error
       - name: Upload NuGet packages
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: nuget-${{ inputs.runner }}-attempt-${{ github.run_attempt }}
           path: ${{ inputs.package-path }}
@@ -126,7 +126,7 @@ jobs:
           results-directory: TestResults
       - name: Upload test and coverage reports
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: test-and-coverage-${{ inputs.runner }}-attempt-${{ github.run_attempt }}
           path: |
@@ -144,11 +144,11 @@ jobs:
       actions: read
       packages: write
     steps:
-      - uses: actions/setup-dotnet@v4
+      - uses: actions/setup-dotnet@v6.1.0
         with:
           dotnet-version: ${{ inputs.dotnet-version }}
       - name: Download NuGet packages
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8.0.2
         with:
           pattern: nuget-*-attempt-${{ github.run_attempt }}
           merge-multiple: true
