@@ -1,4 +1,4 @@
-name: Promote NuGet release
+name: Promote release
 
 on:
   workflow_call:
@@ -100,7 +100,7 @@ permissions:
   actions: read
 
 concurrency:
-  group: promote-nuget-run-${{ github.repository }}-${{ inputs.build-run-id }}
+  group: promote-release-run-${{ github.repository }}-${{ inputs.build-run-id }}
   cancel-in-progress: false
 
 jobs:

@@ -1,6 +1,6 @@
 $ErrorActionPreference = 'Stop'
-$workflow = Get-Content -LiteralPath (Join-Path $PSScriptRoot '..\.github\workflows\promote-nuget.yml') -Raw
-$publish = Get-Content -LiteralPath (Join-Path $PSScriptRoot '..\actions\publish-nuget\action.yml') -Raw
+$workflow = Get-Content -LiteralPath (Join-Path $PSScriptRoot '..\.github\workflows\promote-release.yml') -Raw
+$publish = Get-Content -LiteralPath (Join-Path $PSScriptRoot '..\actions\publish-release\action.yml') -Raw
 if ($workflow -match 'secrets\.NUGET_API_KEY' -or $workflow -match 'id-token: write' -or $publish -match 'secrets\.NUGET_API_KEY') {
 	throw 'Only the caller-owned publishing job may request OIDC; stored API keys must not be used.'
 }

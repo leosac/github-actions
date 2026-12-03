@@ -4,8 +4,8 @@ const path = require('node:path');
 const { test } = require('node:test');
 
 const workflowsDirectory = path.join(__dirname, '..', '.github', 'workflows');
-const workflow = fs.readFileSync(path.join(workflowsDirectory, 'promote-nuget.yml'), 'utf8');
-const publish = fs.readFileSync(path.join(__dirname, '..', 'actions', 'publish-nuget', 'action.yml'), 'utf8');
+const workflow = fs.readFileSync(path.join(workflowsDirectory, 'promote-release.yml'), 'utf8');
+const publish = fs.readFileSync(path.join(__dirname, '..', 'actions', 'publish-release', 'action.yml'), 'utf8');
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
 
 function scriptFor(name) {
