@@ -189,9 +189,9 @@ test('promotion signs before publishing unless a verified signing run is provide
 test('docker images are pushed only from the verified commit, latest only from the default branch, and weekly uses the weekly tag', () => {
   assert.match(publish, /ref: \$\{\{ inputs\.build-sha \}\}\r?\n\s+path: docker-source/);
   assert.match(publish, /\['behind', 'identical'\]\.includes\(comparison\.status\) && process\.env\.PRERELEASE !== 'true'/);
-  const weekly = fs.readFileSync(path.join(workflowsDirectory, 'weekly.yml'), 'utf8');
+  const weekly = fs.readFileSync(path.join(workflowsDirectory, 'prerelease.yml'), 'utf8');
   assert.match(weekly, /\$base-weekly/);
-  assert.match(weekly, /environment: \$\{\{ inputs\.environment \}\}/);
+  assert.match(weekly, /environment: \$\{\{ inputs\.environment \|\| \(inputs\.channel == 'snapshot' && 'publish' \|\| 'weekly'\) \}\}/);
   assert.doesNotMatch(weekly, /latest\b.*docker|:latest/);
 });
 

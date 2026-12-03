@@ -1,7 +1,7 @@
 name: Docker image
 
 # Validation only: builds the image without pushing it. The image is built and pushed at promotion by the
-# publish-release action, or weekly by weekly.yml.
+# publish-release action, or pre-release channels by prerelease.yml.
 on:
   workflow_call:
     inputs:

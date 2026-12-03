@@ -47,6 +47,10 @@ on:
         description: Version used in deliverable names; defaults to the tag without a leading v, or 0.0.0-sha.<commit>.
         type: string
         default: ''
+      apply-version:
+        description: Pass the `version` input to the build as -p:Version (stamps assemblies and NuGet packages); requires `version`.
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -71,7 +75,18 @@ jobs:
         run: dotnet restore "$env:SOLUTION_PATH"
       - name: Build
         shell: pwsh
-        run: dotnet build "$env:SOLUTION_PATH" --configuration Release --no-restore
+        env:
+          APPLY_VERSION: ${{ inputs.apply-version }}
+          INPUT_VERSION: ${{ inputs.version }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $arguments = @('--configuration', 'Release', '--no-restore')
+          if ($env:APPLY_VERSION -eq 'true') {
+            if ($env:INPUT_VERSION -notmatch '^[0-9A-Za-z][0-9A-Za-z.+-]*$') { throw 'apply-version requires a valid version input.' }
+            $arguments += "-p:Version=$($env:INPUT_VERSION)"
+          }
+          dotnet build "$env:SOLUTION_PATH" @arguments
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Record build provenance
         shell: pwsh
         env:
