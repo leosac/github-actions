@@ -31,6 +31,10 @@ inputs:
     description: 'Optional JSON array of {pattern, directory} publishing verified MSI installers to FTP(S); server and credentials come from the FTP_HOST, FTP_USERNAME and FTP_PASSWORD environment variables of the calling job.'
     required: false
     default: ''
+  docker-images:
+    description: 'Optional JSON array of {image, dockerfile, context}: images built from the verified commit and pushed to Docker Hub as the version tag, and as latest when the commit is on the default branch and the release is not a prerelease. Credentials come from the DOCKERHUB_USERNAME and DOCKERHUB_TOKEN environment variables of the calling job.'
+    required: false
+    default: ''
 runs:
   using: composite
   steps:
@@ -163,6 +167,38 @@ runs:
       uses: leosac/github-actions/actions/publish-ftp@main
       with:
         targets: ${{ inputs.ftp-targets }}
+    - name: Determine Docker tags
+      id: docker
+      if: inputs.docker-images != ''
+      uses: actions/github-script@v9.0.0
+      env:
+        RELEASE_TAG: ${{ inputs.tag }}
+        BUILD_SHA: ${{ inputs.build-sha }}
+        PRERELEASE: ${{ inputs.prerelease }}
+      with:
+        script: |
+          const {owner, repo} = context.repo;
+          const {data: repository} = await github.rest.repos.get({owner, repo});
+          const {data: comparison} = await github.rest.repos.compareCommitsWithBasehead({owner, repo, basehead: `${repository.default_branch}...${process.env.BUILD_SHA}`});
+          const onDefaultBranch = ['behind', 'identical'].includes(comparison.status);
+          core.setOutput('version', process.env.RELEASE_TAG.replace(/^v/i, ''));
+          core.setOutput('latest', String(onDefaultBranch && process.env.PRERELEASE !== 'true'));
+    - name: Check out verified source for Docker images
+      if: inputs.docker-images != ''
+      uses: actions/checkout@v7.0.1
+      with:
+        ref: ${{ inputs.build-sha }}
+        path: docker-source
+        persist-credentials: false
+    - name: Build and push Docker images
+      if: inputs.docker-images != ''
+      uses: leosac/github-actions/actions/publish-docker@main
+      with:
+        images: ${{ inputs.docker-images }}
+        source-directory: docker-source
+        version: ${{ steps.docker.outputs.version }}
+        latest: ${{ steps.docker.outputs.latest }}
+        push: 'true'
     - name: Attach packages and publish release
       uses: actions/github-script@v9.0.0
       env:

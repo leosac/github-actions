@@ -74,6 +74,21 @@ try {
 	Assert-Throws { & $ftp -Directory $msis -Targets '[{"pattern":"*.msi","directory":"/x"},{"pattern":"a-*.msi","directory":"/x"}]' -ListOnly } 'Duplicate FTP destination'
 	$env:FTP_HOST = ''
 	Assert-Throws { & $ftp -Directory $msis -Targets '[{"pattern":"a-*.msi","directory":"/x"}]' } 'FTP_HOST'
+
+	# Docker images get validation or version/latest tags and safe paths.
+	$docker = Join-Path $actions 'publish-docker' 'publish-docker.ps1'
+	$images = '[{"image":"org/app","dockerfile":"App/Dockerfile","context":"App"},{"image":"org/svc"}]'
+	$validate = @(& $docker -Images $images -SourceDirectory $root -ListOnly)
+	if ($validate.Count -ne 2 -or ($validate[0].Tags -join ',') -ne 'validation' -or $validate[1].Dockerfile -ne 'Dockerfile' -or $validate[1].Context -ne '.') { throw 'Docker validation plan is wrong.' }
+	$release = @(& $docker -Images $images -SourceDirectory $root -Version '1.2.3' -Push -ListOnly)
+	if (($release[0].Tags -join ',') -ne '1.2.3') { throw 'Docker push must only tag the version without latest.' }
+	$release = @(& $docker -Images $images -SourceDirectory $root -Version '1.2.3' -Latest -Push -ListOnly)
+	if (($release[0].Tags -join ',') -ne '1.2.3,latest') { throw 'Docker push must add latest when requested.' }
+	Assert-Throws { & $docker -Images '[{"image":"Org/App"}]' -SourceDirectory $root -ListOnly } 'Invalid Docker image name'
+	Assert-Throws { & $docker -Images '[{"image":"org/a","context":"../x"}]' -SourceDirectory $root -ListOnly } 'Invalid path'
+	Assert-Throws { & $docker -Images '[{"image":"org/a","dockerfile":"/etc/Dockerfile"}]' -SourceDirectory $root -ListOnly } 'Invalid path'
+	Assert-Throws { & $docker -Images '[{"image":"org/a"},{"image":"org/a"}]' -SourceDirectory $root -ListOnly } 'Duplicate Docker image'
+	Assert-Throws { & $docker -Images '[{"image":"org/a"}]' -SourceDirectory $root -Push -ListOnly } 'Invalid image version'
 }
 finally { Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue }
 Write-Output 'Deliverable tests passed.'
