@@ -33,11 +33,53 @@ on:
       nuget-user:
         description: Deprecated; pass the NuGet username of the policy creator to the caller's publish job.
         type: string
-        required: true
+        default: ''
       prerelease:
         description: Deprecated; configure prerelease on the caller's publish job.
         type: boolean
         default: false
+      sign:
+        description: Sign the deliverables before publication, unless signing-run-id already provides a completed signing run. Requires the signing-* inputs and the dedicated signing runner.
+        type: boolean
+        default: false
+      signing-run-id:
+        description: Previously completed signing run (dotnet-sign.yml) for the same commit; its signed deliverables are promoted instead of signing again.
+        type: string
+        default: ''
+      signing-workflow:
+        description: Workflow path in the calling repository that launched signing-run-id.
+        type: string
+        default: .github/workflows/sign.yml
+      projects:
+        type: string
+        default: '[]'
+      installers:
+        type: string
+        default: '[]'
+      version:
+        type: string
+        default: ''
+      installer-runner:
+        type: string
+        default: windows-latest
+      signing-runner:
+        type: string
+        default: leosac-signing
+      signing-subject-name:
+        type: string
+        default: Leosac
+      signing-thumbprint:
+        type: string
+        default: ''
+      signing-patterns:
+        type: string
+        default: '*.exe'
+      signing-timestamp-url:
+        type: string
+        default: http://time.certum.pl
+      signing-prepare-command:
+        type: string
+        default: ''
       prepare-only:
         description: Required acknowledgement that publication is performed by a caller-owned job.
         type: boolean
@@ -140,9 +182,28 @@ jobs:
             core.setOutput('tag', tag);
             await core.summary.addHeading('Release promotion').addLink('Source build', `https://github.com/${repository}/actions/runs/${process.env.BUILD_RUN_ID}`).addRaw('\n\nAfter dependency checks, approve the publishing job using **Review deployments**. No build ID or tag needs to be entered.\n').write();
 
-  security:
+  sign:
     needs: verify
-    if: needs.verify.outputs.tag != ''
+    if: inputs.sign && inputs.signing-run-id == '' && needs.verify.outputs.tag != ''
+    uses: leosac/github-actions/.github/workflows/dotnet-sign.yml@main
+    with:
+      build-run-id: ${{ inputs.build-run-id }}
+      build-attempt: ${{ needs.verify.outputs.attempt }}
+      projects: ${{ inputs.projects }}
+      installers: ${{ inputs.installers }}
+      version: ${{ inputs.version }}
+      dotnet-version: ${{ inputs.dotnet-version }}
+      installer-runner: ${{ inputs.installer-runner }}
+      signing-runner: ${{ inputs.signing-runner }}
+      signing-subject-name: ${{ inputs.signing-subject-name }}
+      signing-thumbprint: ${{ inputs.signing-thumbprint }}
+      signing-patterns: ${{ inputs.signing-patterns }}
+      signing-timestamp-url: ${{ inputs.signing-timestamp-url }}
+      signing-prepare-command: ${{ inputs.signing-prepare-command }}
+
+  security:
+    needs: [verify, sign]
+    if: ${{ !cancelled() && needs.verify.result == 'success' && (needs.sign.result == 'success' || needs.sign.result == 'skipped') && needs.verify.outputs.tag != '' }}
     runs-on: ${{ inputs.runner }}
     steps:
       - uses: actions/checkout@v7.0.1
@@ -159,7 +220,55 @@ jobs:
           run-id: ${{ inputs.build-run-id }}
           pattern: nuget-*-attempt-${{ needs.verify.outputs.attempt }}
           path: promotion-packages
+      - name: Verify signing run
+        id: signing
+        if: inputs.signing-run-id != ''
+        uses: actions/github-script@v9.0.0
+        env:
+          SIGNING_RUN_ID: ${{ inputs.signing-run-id }}
+          SIGNING_WORKFLOW: ${{ inputs.signing-workflow }}
+          BUILD_SHA: ${{ needs.verify.outputs.sha }}
+        with:
+          script: |
+            if (!/^[1-9][0-9]*$/.test(process.env.SIGNING_RUN_ID)) throw new Error('Invalid signing run ID.');
+            const {owner, repo} = context.repo;
+            const {data: run} = await github.rest.actions.getWorkflowRun({owner, repo, run_id: Number(process.env.SIGNING_RUN_ID)});
+            if (run.status !== 'completed' || run.conclusion !== 'success' || run.path !== process.env.SIGNING_WORKFLOW || run.head_sha !== process.env.BUILD_SHA || run.head_repository?.full_name !== `${owner}/${repo}`) {
+              throw new Error('The signing run must be a successful run of the signing workflow for the promoted commit.');
+            }
+            core.setOutput('attempt', String(run.run_attempt));
+      - name: Download original build deliverables
+        if: ${{ !inputs.sign && inputs.signing-run-id == '' }}
+        uses: actions/download-artifact@v8.0.2
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.build-run-id }}
+          pattern: deliverables-*-attempt-${{ needs.verify.outputs.attempt }}
+          merge-multiple: true
+          path: promotion-deliverables
+      - name: Download signed deliverables
+        if: ${{ inputs.sign || inputs.signing-run-id != '' }}
+        uses: actions/download-artifact@v8.0.2
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.signing-run-id || github.run_id }}
+          pattern: deliverables-signed-attempt-${{ inputs.signing-run-id != '' && steps.signing.outputs.attempt || github.run_attempt }}
+          merge-multiple: true
+          path: promotion-deliverables
+      - name: Require packages or deliverables
+        if: hashFiles('promotion-packages/**', 'promotion-deliverables/**') == ''
+        shell: pwsh
+        run: throw 'The original build produced neither NuGet packages nor deliverables to promote.'
+      - name: Prepare reports directory
+        shell: pwsh
+        run: New-Item -ItemType Directory -Path promotion-reports -Force | Out-Null
+      - name: Verify original deliverables
+        if: hashFiles('promotion-deliverables/**') != ''
+        uses: leosac/github-actions/actions/verify-deliverables@main
+        with:
+          directory: promotion-deliverables
       - name: Audit dependencies and validate packages
+        if: hashFiles('promotion-packages/**') != ''
         uses: leosac/github-actions/actions/nuget-promotion-checks@main
         with:
           solution: ${{ inputs.solution }}
@@ -170,10 +279,18 @@ jobs:
         with:
           name: promotion-security-reports-attempt-${{ github.run_attempt }}
           path: promotion-reports
-          if-no-files-found: error
+          if-no-files-found: ignore
       - name: Upload checked packages
+        if: hashFiles('promotion-packages/**') != ''
         uses: actions/upload-artifact@v7.0.2
         with:
           name: promotion-checked-packages-attempt-${{ github.run_attempt }}
           path: promotion-packages
+          if-no-files-found: error
+      - name: Upload checked deliverables
+        if: hashFiles('promotion-deliverables/**') != ''
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: promotion-checked-deliverables-attempt-${{ github.run_attempt }}
+          path: promotion-deliverables
           if-no-files-found: error

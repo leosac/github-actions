@@ -71,6 +71,70 @@ For VSTest, use a common `test-settings` file whose assembly filters include all
 
 All matching packages are archived and published on tags. To run just one test project, set `test-target: tests/Library.One.Tests/Library.One.Tests.csproj`.
 
+## .NET solutions with executables, installers and signing
+
+`.github/workflows/dotnet.yml` is the general entry point (`dotnet-library.yml` remains as a compatible wrapper for library-only callers). It takes the same inputs as above, with these differences and additions, all optional:
+
+| Input | Default | Description |
+| --- | --- | --- |
+| `package-path` | Empty | NuGet package glob. Leave empty for solutions without packages: GitHub Packages publishing and nuget.org publication are skipped. |
+| `projects` | `[]` | JSON array of executables, services or tools to `dotnet publish` and zip: `{"name", "project", "runtimes": ["win-x64"], "self-contained": false, "single-file": false}`. Archives are named `<name>-<version>-<rid>.zip`. |
+| `installers` | `[]` | JSON array of WiX (v4+ SDK-style) projects: `{"name", "project", "properties": {"ProductVersion": "{version}"}}`. Produces the `.msi`/bundle `.exe`; requires a Windows runner. |
+| `version` | Tag without `v`, else `0.0.0-sha.<commit>` | Version used in deliverable names and `{version}` property values. |
+
+```yaml
+jobs:
+  build:
+    uses: leosac/github-actions/.github/workflows/dotnet.yml@main
+    with:
+      runner: windows-latest   # build, tests and WiX (any runner you choose)
+      solution: Product.sln
+      package-path: Library/bin/Release/*.nupkg
+      projects: >-
+        [{"name":"product-cli","project":"Cli/Cli.csproj","runtimes":["win-x64"],"self-contained":true,"single-file":true},
+         {"name":"product-service","project":"Service/Service.csproj"}]
+      installers: >-
+        [{"name":"product","project":"Installer/Installer.wixproj","properties":{"ProductVersion":"{version}"}}]
+```
+
+Only marked **deliverables** reach a GitHub Release: NuGet packages (`.nupkg`/`.snupkg`), binary zips, installers and a `SHA256SUMS-*.txt` file. Reports, manifests and intermediates stay as workflow artifacts. Each deliverable is recorded with its kind (`binary` or `installer`) and SHA256 in a manifest, which promotion verifies before publishing; the release notes list them in a **Downloads** table. The promotion flow below is unchanged: one approval publishes NuGet packages (only if the build produced any, so `nuget-user` is then optional) and creates the release with all deliverables.
+
+The workflow runs as separate jobs: **build** (your `runner`: restore, build, tests, NuGet upload, `dotnet publish`, WiX; uploads unsigned staging) and **package** (Ubuntu: zips, marks deliverables, uploads `deliverables-unsigned-attempt-N`). Every commit therefore produces **unsigned** binaries and installers only. The reusable pieces can also be used independently: `actions/publish-binaries`, `actions/build-wix`, `actions/sign-files`, `actions/package-deliverables`, `actions/collect-deliverables` and `actions/verify-deliverables`.
+
+### Code signing (Certum EV)
+
+Signing is a separate, on-demand run of `.github/workflows/dotnet-sign.yml`, so builds (and tag promotion triggers) are never blocked waiting for it. EV keys are not exportable, so it needs the certificate in the Windows certificate store of a **dedicated Windows runner** labelled `leosac-signing` by default (`signing-runner`; Certum SimplySign or the EV token connected) with Windows SDK `signtool.exe` and PowerShell 7 (`pwsh`). That runner only downloads, signs (`signtool sign /fd SHA256 /t <timestamp-url> /n Leosac <file>`; `signing-subject-name` overrides the name, and `signing-thumbprint` takes priority) and uploads; builds, zips, manifests and releases run elsewhere. Other inputs: `signing-patterns` (default `*.exe`, add for example `Product.*.dll`), `signing-timestamp-url` (default `http://time.certum.pl`), `signing-prepare-command`, `installer-runner` (default `windows-latest`), `projects`, `installers` and `version` (same values as the build).
+
+Order of the signing run: (1) sign the published DLLs/EXEs on the signing runner; (2) rebuild the WiX installers on `installer-runner` from the signed binaries; (3) sign the MSI/EXE installers on the signing runner; (4) package signed deliverables as `deliverables-signed-attempt-N`. Unsigned artifacts stay on the build run, signed ones are on the signing run.
+
+For (2) your WiX project must take the binaries to embed from the `SignedBinariesPath` MSBuild property when set (laid out as `<SignedBinariesPath>/<project name>/<runtime>/...`) instead of rebuilding them. Add a caller workflow on the default branch to launch signing manually:
+
+```yaml
+name: Sign
+on:
+  workflow_dispatch:
+    inputs:
+      build-run-id:
+        description: Successful build run ID to sign
+        required: true
+        type: string
+permissions:
+  contents: read
+  actions: read
+jobs:
+  sign:
+    uses: leosac/github-actions/.github/workflows/dotnet-sign.yml@main
+    with:
+      build-run-id: ${{ inputs.build-run-id }}
+      projects: '[{"name":"product-cli","project":"Cli/Cli.csproj"}]'   # same JSON as the build
+      installers: '[{"name":"product","project":"Installer/Installer.wixproj"}]'
+      signing-patterns: |
+        *.exe
+        Product.*.dll
+```
+
+On tag builds signing stays available the same way, and promotion can sign for you: give `promote-nuget.yml` `sign: true` plus the same `projects`, `installers` and `signing-*` inputs, and it runs the signing workflow before the security checks and the single approval, then publishes the signed deliverables. If you already signed manually, pass that run as `signing-run-id` (and its workflow path as `signing-workflow`, default `.github/workflows/sign.yml`); promotion checks that it succeeded for the same commit and publishes its deliverables instead of signing again. Without `sign` or `signing-run-id`, unsigned deliverables are promoted. DLLs packed inside `.nupkg` files are not re-signed, and signing the inner MSIs/engine of a WiX bundle requires the project's own sign step.
+
 ## Manual NuGet promotion
 
 The reusable workflow `.github/workflows/promote-nuget.yml` prepares an **existing successful tag build**, without rebuilding its packages. A caller-owned, environment-protected `publish` job invokes the shared `publish-nuget` composite action for nuget.org publication and the GitHub Release. Normal tag builds still publish to GitHub Packages as before. Promotion adds advisory dependency security reports and blocking package integrity checks. Existing callers must migrate to the two-job example below: without `prepare-only: true`, preparation fails explicitly rather than silently skipping publication.
@@ -161,6 +225,25 @@ Dependency audits run without nuget.org credentials and use NuGet's vulnerabilit
 A draft GitHub Release is created with automatically generated release notes (customizable with the consuming repository's `.github/release.yml`), source build/promotion links and commit. Once nuget.org pushes succeed, the exact packages and nonempty security reports are attached and the release is published. Empty reports are retained in the promotion artifact but skipped with a notice because GitHub does not accept zero-byte release assets. There are **no automatic duplicate-version skips**: any push failure blocks completion. Multi-package publication is not transactional; a failure can leave some packages published and a draft release. Review that state and recover explicitly before retrying; an existing release for the tag intentionally blocks a blind rerun. In particular, an OIDC login failure occurs after draft creation: confirm that no package version was published and remove or resolve the draft manually before starting a new full promotion. If all packages were already pushed but release attachment failed, do not rerun the promotion or delete the draft: verify the published versions and package hashes against the retained checked packages and manifest, attach any missing nonempty package and report files from the promotion artifacts to the existing draft, then publish the draft manually. Review existing assets before attaching to avoid duplicates. Nuget.org publication cannot be rolled back by deleting the GitHub Release.
 
 Only NuGet artifacts are supported initially. Missing packages fail explicitly; other artifact publishers can be added as separate reusable promotion workflows later. Once promoted, release assets remain independent of Actions artifact expiration, while pre-promotion builds must still have their retained Actions artifacts available. This workflow does not configure artifact retention or an archive fallback.
+
+## FTP publication of installers
+
+Optionally, promotion also uploads signed MSIs to an FTP server, only in the caller-owned `publish` job (after the approval, before the GitHub Release is published; the generic tag-build publish is unaffected). Pass `ftp-targets` to the `publish-nuget` action, mapping MSI file name wildcards to absolute remote directories, so several MSIs can go to different locations:
+
+```yaml
+      - uses: leosac/github-actions/actions/publish-nuget@main
+        env:
+          FTP_HOST: ${{ secrets.FTP_HOST }}
+          FTP_USERNAME: ${{ secrets.FTP_USERNAME }}
+          FTP_PASSWORD: ${{ secrets.FTP_PASSWORD }}
+        with:
+          # existing inputs...
+          ftp-targets: >-
+            [{"pattern":"product-*.msi","directory":"/releases/product"},
+             {"pattern":"agent-*.msi","directory":"/releases/agent"}]
+```
+
+The server and credentials come only from the `FTP_HOST`, `FTP_USERNAME` and `FTP_PASSWORD` environment variables (optional `FTP_PORT`, default 21). Connections use explicit TLS (FTPS); plain FTP requires `FTP_ALLOW_PLAIN: 'true'`. Only checksum-verified `.msi` deliverables are uploaded; a pattern matching no MSI fails the job. Files are uploaded under a `.part` name and renamed, replacing an existing file of the same name. Missing directories are created. MSIs matched by no pattern are not uploaded. `actions/publish-ftp` can also be used on its own.
 
 ## Test summary composite action
 

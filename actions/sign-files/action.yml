@@ -1,0 +1,37 @@
+name: Sign files
+description: Optionally Authenticode-sign files with signtool using a certificate thumbprint (for example a Certum EV certificate exposed by SimplySign or a token on a self-hosted Windows runner). Does nothing when no thumbprint is given.
+inputs:
+  directory:
+    description: Directory searched recursively for files to sign.
+    required: true
+  patterns:
+    description: Newline-separated file name wildcards to sign (for example *.exe or MyCompany.*.dll).
+    default: '*.exe'
+  thumbprint:
+    description: SHA-1 thumbprint of the signing certificate in the Windows certificate store. Takes priority over subject-name.
+    default: ''
+  subject-name:
+    description: Subject name of the signing certificate (signtool /n), used when no thumbprint is given. Signing is skipped when both are empty.
+    default: Leosac
+  timestamp-url:
+    description: Timestamp server (signtool /t).
+    default: http://time.certum.pl
+  prepare-command:
+    description: Optional PowerShell command run once before signing (for example to open the certificate session).
+    default: ''
+runs:
+  using: composite
+  steps:
+    - name: Sign files
+      shell: pwsh
+      env:
+        SIGN_DIRECTORY: ${{ inputs.directory }}
+        SIGN_PATTERNS: ${{ inputs.patterns }}
+        SIGN_THUMBPRINT: ${{ inputs.thumbprint }}
+        SIGN_SUBJECT_NAME: ${{ inputs.subject-name }}
+        SIGN_TIMESTAMP_URL: ${{ inputs.timestamp-url }}
+        SIGN_PREPARE_COMMAND: ${{ inputs.prepare-command }}
+        SIGN_ACTION_PATH: ${{ github.action_path }}
+      run: |
+        $ErrorActionPreference = 'Stop'
+        & (Join-Path $env:SIGN_ACTION_PATH 'sign-files.ps1') -Directory $env:SIGN_DIRECTORY -Patterns $env:SIGN_PATTERNS -Thumbprint $env:SIGN_THUMBPRINT -SubjectName $env:SIGN_SUBJECT_NAME -TimestampUrl $env:SIGN_TIMESTAMP_URL -PrepareCommand $env:SIGN_PREPARE_COMMAND

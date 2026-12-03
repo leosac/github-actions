@@ -1,0 +1,29 @@
+name: Build WiX installers
+description: Build WiX (v4+ SDK-style) MSI or bundle EXE installers into a staging directory. Requires a Windows runner; signing and release marking are separate steps.
+inputs:
+  installers:
+    description: 'JSON array of {name, project, properties}. Property values may contain {version}.'
+    required: true
+  version:
+    description: Version substituted into {version} property values.
+    required: true
+  output-directory:
+    description: Staging directory receiving one subdirectory per installer.
+    default: artifacts/installers
+  signed-binaries:
+    description: Directory of already signed published binaries (publish/<name>/<runtime>); exposed to the WiX project as the SignedBinariesPath MSBuild property so the installer embeds signed files.
+    default: ''
+runs:
+  using: composite
+  steps:
+    - name: Build installers
+      shell: pwsh
+      env:
+        WIX_INSTALLERS: ${{ inputs.installers }}
+        WIX_VERSION: ${{ inputs.version }}
+        WIX_OUTPUT: ${{ inputs.output-directory }}
+        WIX_SIGNED: ${{ inputs.signed-binaries }}
+        WIX_ACTION_PATH: ${{ github.action_path }}
+      run: |
+        $ErrorActionPreference = 'Stop'
+        & (Join-Path $env:WIX_ACTION_PATH 'build-installers.ps1') -Installers $env:WIX_INSTALLERS -Version $env:WIX_VERSION -BuildDirectory $env:WIX_OUTPUT -SignedBinaries $env:WIX_SIGNED

@@ -1,0 +1,21 @@
+name: Publish MSI installers to FTP
+description: Upload verified MSI deliverables to configurable FTP(S) directories. The server and credentials come from the FTP_HOST, FTP_USERNAME and FTP_PASSWORD environment variables of the calling job.
+inputs:
+  directory:
+    description: Directory containing the verified installers.
+    default: promotion-deliverables
+  targets:
+    description: 'JSON array of {pattern, directory}: MSI file name wildcard and absolute remote directory, for example [{"pattern":"product-*.msi","directory":"/releases/product"}].'
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Upload MSI installers
+      shell: pwsh
+      env:
+        FTP_DIRECTORY: ${{ inputs.directory }}
+        FTP_TARGETS: ${{ inputs.targets }}
+        FTP_ACTION_PATH: ${{ github.action_path }}
+      run: |
+        $ErrorActionPreference = 'Stop'
+        & (Join-Path $env:FTP_ACTION_PATH 'publish-ftp.ps1') -Directory $env:FTP_DIRECTORY -Targets $env:FTP_TARGETS

@@ -1,0 +1,21 @@
+name: Publish binaries
+description: Publish executables, services and tools with dotnet publish into a staging directory. Signing, zipping and release marking are separate steps.
+inputs:
+  projects:
+    description: 'JSON array of {name, project, runtimes, self-contained, single-file}. Without runtimes a portable framework-dependent build is produced.'
+    required: true
+  output-directory:
+    description: Staging directory receiving <name>/<runtime> subdirectories.
+    default: artifacts/publish
+runs:
+  using: composite
+  steps:
+    - name: Publish projects
+      shell: pwsh
+      env:
+        PUBLISH_PROJECTS: ${{ inputs.projects }}
+        PUBLISH_OUTPUT: ${{ inputs.output-directory }}
+        PUBLISH_ACTION_PATH: ${{ github.action_path }}
+      run: |
+        $ErrorActionPreference = 'Stop'
+        & (Join-Path $env:PUBLISH_ACTION_PATH 'publish-projects.ps1') -Projects $env:PUBLISH_PROJECTS -OutputDirectory $env:PUBLISH_OUTPUT

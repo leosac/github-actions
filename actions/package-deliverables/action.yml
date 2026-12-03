@@ -1,0 +1,37 @@
+name: Package deliverables
+description: Zip staged binaries, collect staged installers, and mark them in a deliverables manifest with SHA256 checksums. Runs on any runner.
+inputs:
+  staging-directory:
+    description: Directory containing publish/ (binaries per application and runtime) and/or installers/ from the build or signing job.
+    required: true
+  version:
+    description: Version used in archive names.
+    required: true
+  output-directory:
+    description: Deliverables root receiving binaries/ and installers/.
+    default: deliverables
+  name:
+    description: Manifest suffix.
+    default: release
+runs:
+  using: composite
+  steps:
+    - name: Package binaries and installers
+      shell: pwsh
+      env:
+        PACKAGE_STAGING: ${{ inputs.staging-directory }}
+        PACKAGE_VERSION: ${{ inputs.version }}
+        PACKAGE_OUTPUT: ${{ inputs.output-directory }}
+        PACKAGE_ACTION_PATH: ${{ github.action_path }}
+      run: |
+        $ErrorActionPreference = 'Stop'
+        $publish = Join-Path $env:PACKAGE_STAGING 'publish'
+        $installers = Join-Path $env:PACKAGE_STAGING 'installers'
+        if (-not (Test-Path -LiteralPath $publish) -and -not (Test-Path -LiteralPath $installers)) { throw "Nothing staged in $env:PACKAGE_STAGING." }
+        if (Test-Path -LiteralPath $publish) { & (Join-Path $env:PACKAGE_ACTION_PATH 'package-binaries.ps1') -PublishDirectory $publish -Version $env:PACKAGE_VERSION -OutputDirectory (Join-Path $env:PACKAGE_OUTPUT 'binaries') }
+        if (Test-Path -LiteralPath $installers) { & (Join-Path $env:PACKAGE_ACTION_PATH 'copy-installers.ps1') -BuildDirectory $installers -OutputDirectory (Join-Path $env:PACKAGE_OUTPUT 'installers') }
+    - name: Mark deliverables
+      uses: leosac/github-actions/actions/collect-deliverables@main
+      with:
+        directory: ${{ inputs.output-directory }}
+        name: ${{ inputs.name }}

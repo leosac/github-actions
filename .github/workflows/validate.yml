@@ -32,3 +32,6 @@ jobs:
       - name: Test runner argument compatibility
         shell: pwsh
         run: ./tests/test-runner.tests.ps1
+      - name: Test deliverables, signing and installer helpers
+        shell: pwsh
+        run: ./tests/deliverables.tests.ps1
