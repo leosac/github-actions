@@ -133,11 +133,13 @@ jobs:
         Product.*.dll
 ```
 
-On tag builds signing stays available the same way, and promotion can sign for you: give `promote-nuget.yml` `sign: true` plus the same `projects`, `installers` and `signing-*` inputs, and it runs the signing workflow before the security checks and the single approval, then publishes the signed deliverables. If you already signed manually, pass that run as `signing-run-id` (and its workflow path as `signing-workflow`, default `.github/workflows/sign.yml`); promotion checks that it succeeded for the same commit and publishes its deliverables instead of signing again. Without `sign` or `signing-run-id`, unsigned deliverables are promoted. DLLs packed inside `.nupkg` files are not re-signed, and signing the inner MSIs/engine of a WiX bundle requires the project's own sign step.
+On tag builds signing stays available the same way, and promotion can sign for you: give `promote-release.yml` `sign: true` plus the same `projects`, `installers` and `signing-*` inputs, and it runs the signing workflow before the security checks and the single approval, then publishes the signed deliverables. If you already signed manually, pass that run as `signing-run-id` (and its workflow path as `signing-workflow`, default `.github/workflows/sign.yml`); promotion checks that it succeeded for the same commit and publishes its deliverables instead of signing again. Without `sign` or `signing-run-id`, unsigned deliverables are promoted. DLLs packed inside `.nupkg` files are not re-signed, and signing the inner MSIs/engine of a WiX bundle requires the project's own sign step.
 
-## Manual NuGet promotion
+## Manual release promotion
 
-The reusable workflow `.github/workflows/promote-nuget.yml` prepares an **existing successful tag build**, without rebuilding its packages. A caller-owned, environment-protected `publish` job invokes the shared `publish-nuget` composite action for nuget.org publication and the GitHub Release. Normal tag builds still publish to GitHub Packages as before. Promotion adds advisory dependency security reports and blocking package integrity checks. Existing callers must migrate to the two-job example below: without `prepare-only: true`, preparation fails explicitly rather than silently skipping publication.
+> **Renamed:** `promote-nuget.yml` is now `promote-release.yml` and `actions/publish-nuget` is now `actions/publish-release`, since promotion also covers signing, binaries, installers and FTP, with NuGet packages optional. Update existing callers.
+
+The reusable workflow `.github/workflows/promote-release.yml` prepares an **existing successful tag build**, without rebuilding its packages. A caller-owned, environment-protected `publish` job invokes the shared `publish-release` composite action for nuget.org publication and the GitHub Release. Normal tag builds still publish to GitHub Packages as before. Promotion adds advisory dependency security reports and blocking package integrity checks. Existing callers must migrate to the two-job example below: without `prepare-only: true`, preparation fails explicitly rather than silently skipping publication.
 
 Create a separate caller workflow on the consuming repository's default branch:
 
@@ -168,7 +170,7 @@ jobs:
       (github.event.workflow_run.conclusion == 'success' &&
        github.event.workflow_run.event == 'push' &&
        github.event.workflow_run.head_repository.full_name == github.repository)
-    uses: leosac/github-actions/.github/workflows/promote-nuget.yml@main
+    uses: leosac/github-actions/.github/workflows/promote-release.yml@main
     with:
       build-run-id: ${{ github.event.workflow_run.id && format('{0}', github.event.workflow_run.id) || inputs.build-run-id }}
       tag: ${{ inputs.tag || '' }}
@@ -182,7 +184,7 @@ jobs:
     if: needs.promote.result == 'success' && needs.promote.outputs.tag != ''
     runs-on: ubuntu-latest
     concurrency:
-      group: promote-nuget-tag-${{ github.repository }}-${{ needs.promote.outputs.tag }}
+      group: promote-release-tag-${{ github.repository }}-${{ needs.promote.outputs.tag }}
       cancel-in-progress: false
     environment: publish
     permissions:
@@ -190,8 +192,8 @@ jobs:
       actions: read
       id-token: write
     steps:
-      - name: Publish verified NuGet release
-        uses: leosac/github-actions/actions/publish-nuget@main
+      - name: Publish verified release
+        uses: leosac/github-actions/actions/publish-release@main
         with:
           build-run-id: ${{ github.event.workflow_run.id && format('{0}', github.event.workflow_run.id) || inputs.build-run-id }}
           build-attempt: ${{ needs.promote.outputs.attempt }}
@@ -205,7 +207,7 @@ jobs:
 Configure the `publish` **environment in the consuming repository** before running this workflow:
 
 - Set the **repository or organization Actions variable** `NUGET_USER` to the nuget.org **username of the person who created the Trusted Publishing policy** (profile name, not email or necessarily the package/policy owner). If it is organization-scoped, allow the consuming repository access. Use an Actions variable rather than an environment-only variable because the preparation input is evaluated before the publishing environment is entered.
-- On **nuget.org > Trusted Publishing**, add a GitHub policy for the **consuming repository's owner and name**, the caller's workflow **filename only** (`promote.yml` in this example, not `.github/workflows/promote.yml` or the shared `promote-nuget.yml`), and environment `publish`. Select the appropriate package owner, package ID glob and publish scopes. For WpfApp: owner `leosac`, repository `wpfapp`, workflow `promote.yml`, environment `publish`. See [NuGet Trusted Publishing](https://learn.microsoft.com/en-us/nuget/nuget-org/trusted-publishing). NuGet currently rejects OIDC login inside a reusable workflow from another repository because it validates `job_workflow_ref`; the caller-owned publish job and composite action are essential ([NuGet/NuGetGallery#11000](https://github.com/NuGet/NuGetGallery/issues/11000)). Do not replace that job with a cross-repository reusable publishing workflow.
+- On **nuget.org > Trusted Publishing**, add a GitHub policy for the **consuming repository's owner and name**, the caller's workflow **filename only** (`promote.yml` in this example, not `.github/workflows/promote.yml` or the shared `promote-release.yml`), and environment `publish`. Select the appropriate package owner, package ID glob and publish scopes. For WpfApp: owner `leosac`, repository `wpfapp`, workflow `promote.yml`, environment `publish`. See [NuGet Trusted Publishing](https://learn.microsoft.com/en-us/nuget/nuget-org/trusted-publishing). NuGet currently rejects OIDC login inside a reusable workflow from another repository because it validates `job_workflow_ref`; the caller-owned publish job and composite action are essential ([NuGet/NuGetGallery#11000](https://github.com/NuGet/NuGetGallery/issues/11000)). Do not replace that job with a cross-repository reusable publishing workflow.
 - No long-lived API-key secret is required. The protected publishing job uses `NuGet/login@v1.2.0` to exchange a GitHub OIDC token for a temporary API key immediately before pushing. The temporary key is valid for one hour; login or policy errors block publication without falling back to a stored key. The caller must grant `id-token: write`; only the reusable workflow's publishing job requests it. Remove any old `NUGET_API_KEY` secret and revoke the old API key after confirming a successful Trusted Publishing run.
 - Under **Settings > Environments > publish > Required reviewers**, select the release approver(s), and configure deployment branch restrictions for the default branch. The `workflow_run` path checks that a required-reviewer rule with at least one reviewer exists and fails explicitly if it is missing or cannot be read; it must not silently publish automatically. Merely naming an environment does **not** configure reviewers. GitHub plan/repository visibility may limit reviewer protection features; if unavailable, omit `workflow_run` and keep the explicit `workflow_dispatch` fallback. Protect the caller and shared workflow branches; review their changes as publishing code.
 - Package `RepositoryUrl` must identify the consuming repository. Versions must already be correct in the original build; the workflow neither rewrites versions nor rebuilds packages. All packages must be publishable to nuget.org under the configured Trusted Publishing policy. Private repositories may require a first successful publication within the policy's seven-day activation window; check its status on nuget.org.
@@ -228,10 +230,10 @@ Only NuGet artifacts are supported initially. Missing packages fail explicitly; 
 
 ## FTP publication of installers
 
-Optionally, promotion also uploads signed MSIs to an FTP server, only in the caller-owned `publish` job (after the approval, before the GitHub Release is published; the generic tag-build publish is unaffected). Pass `ftp-targets` to the `publish-nuget` action, mapping MSI file name wildcards to absolute remote directories, so several MSIs can go to different locations:
+Optionally, promotion also uploads signed MSIs to an FTP server, only in the caller-owned `publish` job (after the approval, before the GitHub Release is published; the generic tag-build publish is unaffected). Pass `ftp-targets` to the `publish-release` action, mapping MSI file name wildcards to absolute remote directories, so several MSIs can go to different locations:
 
 ```yaml
-      - uses: leosac/github-actions/actions/publish-nuget@main
+      - uses: leosac/github-actions/actions/publish-release@main
         env:
           FTP_HOST: ${{ secrets.FTP_HOST }}
           FTP_USERNAME: ${{ secrets.FTP_USERNAME }}
@@ -266,7 +268,7 @@ For projects that keep their own build/test steps:
 
 Push this repository's changes to `main` **before** merging consumers that reference them. If this repository is private, enable access for consuming repositories under **Settings > Actions > General > Access**; organization policy must also allow the referenced actions/workflows.
 
-Initial consumers and the workflows' internal composite-action references use `@main`. For stable releases, first commit the composite actions, then pin their references inside `dotnet-library.yml` and `promote-nuget.yml` to that commit SHA (or action-specific release tags). Finally release/version the reusable workflows and update consumers to their SHAs or release tags. Pinning only an outer workflow while its internal action still uses `@main` does not freeze all behavior. Do not assume a `v1` tag exists until it has been published.
+Initial consumers and the workflows' internal composite-action references use `@main`. For stable releases, first commit the composite actions, then pin their references inside `dotnet-library.yml` and `promote-release.yml` to that commit SHA (or action-specific release tags). Finally release/version the reusable workflows and update consumers to their SHAs or release tags. Pinning only an outer workflow while its internal action still uses `@main` does not freeze all behavior. Do not assume a `v1` tag exists until it has been published.
 
 Validate the scripts locally with PowerShell and Node.js (18 or later):
 
