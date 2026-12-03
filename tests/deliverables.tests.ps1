@@ -84,6 +84,9 @@ try {
 	if (($release[0].Tags -join ',') -ne '1.2.3') { throw 'Docker push must only tag the version without latest.' }
 	$release = @(& $docker -Images $images -SourceDirectory $root -Version '1.2.3' -Latest -Push -ListOnly)
 	if (($release[0].Tags -join ',') -ne '1.2.3,latest') { throw 'Docker push must add latest when requested.' }
+	$env:GITHUB_REPOSITORY = 'Leosac/My-App'
+	$default = @(& $docker -Images '[{}]' -SourceDirectory $root -ListOnly)
+	if ($default.Count -ne 1 -or $default[0].Image -ne 'leosac/my-app' -or $default[0].Dockerfile -ne 'Dockerfile' -or $default[0].Context -ne '.') { throw 'Docker defaults must use the lowercased repository and the root Dockerfile.' }
 	Assert-Throws { & $docker -Images '[{"image":"Org/App"}]' -SourceDirectory $root -ListOnly } 'Invalid Docker image name'
 	Assert-Throws { & $docker -Images '[{"image":"org/a","context":"../x"}]' -SourceDirectory $root -ListOnly } 'Invalid path'
 	Assert-Throws { & $docker -Images '[{"image":"org/a","dockerfile":"/etc/Dockerfile"}]' -SourceDirectory $root -ListOnly } 'Invalid path'

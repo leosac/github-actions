@@ -2,7 +2,7 @@ name: Build and push Docker images
 description: Build Docker images from a source checkout and, when push is true, push them to Docker Hub using the DOCKERHUB_USERNAME and DOCKERHUB_TOKEN environment variables of the calling job.
 inputs:
   images:
-    description: 'JSON array of {image, dockerfile, context}: Docker Hub repository such as myorg/myimage, Dockerfile path (default Dockerfile) and build context (default .), both relative to the source directory.'
+    description: 'JSON array of {image, dockerfile, context}: Docker Hub repository such as myorg/myimage (default: the lowercased GitHub repository), Dockerfile path (default Dockerfile) and build context (default .), both relative to the source directory.'
     required: true
   source-directory:
     description: Checked-out source directory.

@@ -17,6 +17,7 @@ $namePattern = '^[a-z0-9]+(?:[._-][a-z0-9]+)*(?:/[a-z0-9]+(?:[._-][a-z0-9]+)*)*$
 $plan = [System.Collections.Generic.List[object]]::new()
 $seen = [System.Collections.Generic.HashSet[string]]::new()
 foreach ($entry in $entries) {
+	if (-not $entry.image) { $entry | Add-Member -NotePropertyName image -NotePropertyValue $(if ($env:GITHUB_REPOSITORY) { $env:GITHUB_REPOSITORY.ToLowerInvariant() } else { throw 'An image name is required outside GitHub Actions.' }) -Force }
 	if ($entry.image -cnotmatch $namePattern) { throw "Invalid Docker image name '$($entry.image)'. Use a lowercase repository such as myorg/myimage." }
 	if (-not $seen.Add($entry.image)) { throw "Duplicate Docker image: $($entry.image)" }
 	$dockerfile = if ($entry.dockerfile) { [string] $entry.dockerfile } else { 'Dockerfile' }

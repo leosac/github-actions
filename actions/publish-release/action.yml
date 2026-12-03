@@ -32,7 +32,7 @@ inputs:
     required: false
     default: ''
   docker-images:
-    description: 'Optional JSON array of {image, dockerfile, context}: images built from the verified commit and pushed to Docker Hub as the version tag, and as latest when the commit is on the default branch and the release is not a prerelease. Credentials come from the DOCKERHUB_USERNAME and DOCKERHUB_TOKEN environment variables of the calling job.'
+    description: 'Optional (empty disables Docker; use [{}] for the defaults: image owner/repo in lowercase, root Dockerfile) JSON array of {image, dockerfile, context}: images built from the verified commit and pushed to Docker Hub as the version tag, and as latest when the commit is on the default branch and the release is not a prerelease. Credentials come from the DOCKERHUB_USERNAME and DOCKERHUB_TOKEN environment variables of the calling job.'
     required: false
     default: ''
 runs:
