@@ -1,5 +1,5 @@
 name: Build WiX installers
-description: Build WiX (v4+ SDK-style) MSI or bundle EXE installers, optionally sign them, and collect them as release deliverables. Requires a Windows runner.
+description: Build WiX (v4+ SDK-style) MSI or bundle EXE installers into a staging directory. Requires a Windows runner; signing and release marking are separate steps.
 inputs:
   installers:
     description: 'JSON array of {name, project, properties}. Property values may contain {version}.'
@@ -8,28 +8,8 @@ inputs:
     description: Version substituted into {version} property values.
     required: true
   output-directory:
-    description: Directory receiving the installers.
-    default: deliverables/installers
-  sign:
-    description: Set to true to sign with the certificate subject name (or thumbprint when given); signing is also enabled when a thumbprint is set.
-    default: 'false'
-  signing-thumbprint:
-    description: Certificate thumbprint; takes priority over the subject name.
-    default: ''
-  signing-subject-name:
-    description: Certificate subject name (signtool /n).
-    default: Leosac
-  signing-patterns:
-    description: Newline-separated file name wildcards to sign among the installers.
-    default: |
-      *.msi
-      *.exe
-  signing-timestamp-url:
-    description: Timestamp server (signtool /t).
-    default: http://time.certum.pl
-  signing-prepare-command:
-    description: Optional PowerShell command run before signing.
-    default: ''
+    description: Staging directory receiving one subdirectory per installer.
+    default: artifacts/installers
 runs:
   using: composite
   steps:
@@ -38,25 +18,8 @@ runs:
       env:
         WIX_INSTALLERS: ${{ inputs.installers }}
         WIX_VERSION: ${{ inputs.version }}
-        WIX_ACTION_PATH: ${{ github.action_path }}
-      run: |
-        $ErrorActionPreference = 'Stop'
-        & (Join-Path $env:WIX_ACTION_PATH 'build-installers.ps1') -Installers $env:WIX_INSTALLERS -Version $env:WIX_VERSION -BuildDirectory 'artifacts/installers'
-    - name: Sign installers
-      if: inputs.sign == 'true' || inputs.signing-thumbprint != ''
-      uses: leosac/github-actions/actions/sign-files@main
-      with:
-        directory: artifacts/installers
-        patterns: ${{ inputs.signing-patterns }}
-        thumbprint: ${{ inputs.signing-thumbprint }}
-        subject-name: ${{ inputs.signing-subject-name }}
-        timestamp-url: ${{ inputs.signing-timestamp-url }}
-        prepare-command: ${{ inputs.signing-prepare-command }}
-    - name: Collect installers
-      shell: pwsh
-      env:
         WIX_OUTPUT: ${{ inputs.output-directory }}
         WIX_ACTION_PATH: ${{ github.action_path }}
       run: |
         $ErrorActionPreference = 'Stop'
-        & (Join-Path $env:WIX_ACTION_PATH 'copy-installers.ps1') -BuildDirectory 'artifacts/installers' -OutputDirectory $env:WIX_OUTPUT
+        & (Join-Path $env:WIX_ACTION_PATH 'build-installers.ps1') -Installers $env:WIX_INSTALLERS -Version $env:WIX_VERSION -BuildDirectory $env:WIX_OUTPUT

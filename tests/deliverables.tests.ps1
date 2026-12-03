@@ -52,9 +52,9 @@ try {
 		Set-Content -LiteralPath (Join-Path $published $path 'file.txt') -Value 'x'
 	}
 	$archives = Join-Path $root 'archives'
-	& (Join-Path $actions 'publish-binaries' 'package-binaries.ps1') -PublishDirectory $published -Version '1.2.3' -OutputDirectory $archives | Out-Null
+	& (Join-Path $actions 'package-deliverables' 'package-binaries.ps1') -PublishDirectory $published -Version '1.2.3' -OutputDirectory $archives | Out-Null
 	if ((Get-ChildItem -LiteralPath $archives | Sort-Object Name | ForEach-Object Name) -join ',' -ne 'Cli-1.2.3-win-x64.zip,Service-1.2.3.zip') { throw 'Unexpected archive names.' }
-	Assert-Throws { & (Join-Path $actions 'publish-binaries' 'package-binaries.ps1') -PublishDirectory $published -Version 'bad version' -OutputDirectory $archives } 'Invalid version'
+	Assert-Throws { & (Join-Path $actions 'package-deliverables' 'package-binaries.ps1') -PublishDirectory $published -Version 'bad version' -OutputDirectory $archives } 'Invalid version'
 
 	# Project and installer definitions are validated before building.
 	Assert-Throws { & (Join-Path $actions 'publish-binaries' 'publish-projects.ps1') -Projects '[{"name":"../x","project":"a.csproj"}]' -OutputDirectory $root } 'Invalid project name'

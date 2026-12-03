@@ -1,33 +1,12 @@
 name: Publish binaries
-description: Publish executables, services and tools with dotnet publish, optionally sign them, and zip them as release deliverables.
+description: Publish executables, services and tools with dotnet publish into a staging directory. Signing, zipping and release marking are separate steps.
 inputs:
   projects:
     description: 'JSON array of {name, project, runtimes, self-contained, single-file}. Without runtimes a portable framework-dependent build is produced.'
     required: true
-  version:
-    description: Version used in archive names.
-    required: true
   output-directory:
-    description: Directory receiving the zip archives.
-    default: deliverables/binaries
-  sign:
-    description: Set to true to sign with the certificate subject name (or thumbprint when given); signing is also enabled when a thumbprint is set.
-    default: 'false'
-  signing-thumbprint:
-    description: Certificate thumbprint; takes priority over the subject name.
-    default: ''
-  signing-subject-name:
-    description: Certificate subject name (signtool /n).
-    default: Leosac
-  signing-patterns:
-    description: Newline-separated file name wildcards to sign in the published output.
-    default: '*.exe'
-  signing-timestamp-url:
-    description: Timestamp server (signtool /t).
-    default: http://time.certum.pl
-  signing-prepare-command:
-    description: Optional PowerShell command run before signing.
-    default: ''
+    description: Staging directory receiving <name>/<runtime> subdirectories.
+    default: artifacts/publish
 runs:
   using: composite
   steps:
@@ -35,26 +14,8 @@ runs:
       shell: pwsh
       env:
         PUBLISH_PROJECTS: ${{ inputs.projects }}
-        PUBLISH_ACTION_PATH: ${{ github.action_path }}
-      run: |
-        $ErrorActionPreference = 'Stop'
-        & (Join-Path $env:PUBLISH_ACTION_PATH 'publish-projects.ps1') -Projects $env:PUBLISH_PROJECTS -OutputDirectory 'artifacts/publish'
-    - name: Sign published binaries
-      if: inputs.sign == 'true' || inputs.signing-thumbprint != ''
-      uses: leosac/github-actions/actions/sign-files@main
-      with:
-        directory: artifacts/publish
-        patterns: ${{ inputs.signing-patterns }}
-        thumbprint: ${{ inputs.signing-thumbprint }}
-        subject-name: ${{ inputs.signing-subject-name }}
-        timestamp-url: ${{ inputs.signing-timestamp-url }}
-        prepare-command: ${{ inputs.signing-prepare-command }}
-    - name: Package binaries
-      shell: pwsh
-      env:
-        PUBLISH_VERSION: ${{ inputs.version }}
         PUBLISH_OUTPUT: ${{ inputs.output-directory }}
         PUBLISH_ACTION_PATH: ${{ github.action_path }}
       run: |
         $ErrorActionPreference = 'Stop'
-        & (Join-Path $env:PUBLISH_ACTION_PATH 'package-binaries.ps1') -PublishDirectory 'artifacts/publish' -Version $env:PUBLISH_VERSION -OutputDirectory $env:PUBLISH_OUTPUT
+        & (Join-Path $env:PUBLISH_ACTION_PATH 'publish-projects.ps1') -Projects $env:PUBLISH_PROJECTS -OutputDirectory $env:PUBLISH_OUTPUT

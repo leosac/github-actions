@@ -48,9 +48,13 @@ on:
         type: string
         default: ''
       sign:
-        description: Sign binaries and installers with the certificate subject name (requires a Windows runner with the certificate, for example Certum EV on a self-hosted runner).
+        description: Sign binaries and installers in a separate job on signing-runner, using the certificate subject name.
         type: boolean
         default: false
+      signing-runner:
+        description: Runner label (or JSON array of labels) of the dedicated Windows runner holding the signing certificate, for example Certum EV. It only downloads, signs and uploads files.
+        type: string
+        default: self-hosted
       signing-subject-name:
         description: Certificate subject name (signtool /n) used when signing.
         type: string
@@ -78,6 +82,8 @@ permissions:
 jobs:
   build:
     runs-on: ${{ inputs.runner }}
+    outputs:
+      version: ${{ steps.version.outputs.value }}
     env:
       SOLUTION_PATH: ${{ inputs.solution }}
       TEST_TARGET_PATH: ${{ inputs.test-target || inputs.solution }}
@@ -191,34 +197,78 @@ jobs:
         uses: leosac/github-actions/actions/publish-binaries@main
         with:
           projects: ${{ inputs.projects }}
-          version: ${{ steps.version.outputs.value }}
-          sign: ${{ inputs.sign }}
-          signing-subject-name: ${{ inputs.signing-subject-name }}
-          signing-thumbprint: ${{ inputs.signing-thumbprint }}
-          signing-patterns: ${{ inputs.signing-patterns }}
-          signing-timestamp-url: ${{ inputs.signing-timestamp-url }}
-          signing-prepare-command: ${{ inputs.signing-prepare-command }}
       - name: Build installers
         if: inputs.installers != '[]'
         uses: leosac/github-actions/actions/build-wix@main
         with:
           installers: ${{ inputs.installers }}
           version: ${{ steps.version.outputs.value }}
-          sign: ${{ inputs.sign }}
-          signing-subject-name: ${{ inputs.signing-subject-name }}
-          signing-thumbprint: ${{ inputs.signing-thumbprint }}
-          signing-timestamp-url: ${{ inputs.signing-timestamp-url }}
-          signing-prepare-command: ${{ inputs.signing-prepare-command }}
-      - name: Mark deliverables
-        if: inputs.projects != '[]' || inputs.installers != '[]'
-        uses: leosac/github-actions/actions/collect-deliverables@main
-        with:
-          name: ${{ inputs.runner }}
-      - name: Upload deliverables
+      - name: Upload unsigned deliverable staging
         if: inputs.projects != '[]' || inputs.installers != '[]'
         uses: actions/upload-artifact@v7.0.2
         with:
-          name: deliverables-${{ inputs.runner }}-attempt-${{ github.run_attempt }}
+          name: staging-unsigned-attempt-${{ github.run_attempt }}
+          path: artifacts
+          if-no-files-found: error
+
+  sign:
+    needs: build
+    if: (inputs.sign || inputs.signing-thumbprint != '') && (inputs.projects != '[]' || inputs.installers != '[]')
+    runs-on: ${{ startsWith(inputs.signing-runner, '[') && fromJSON(inputs.signing-runner) || inputs.signing-runner }}
+    steps:
+      - name: Download unsigned deliverable staging
+        uses: actions/download-artifact@v8.0.2
+        with:
+          name: staging-unsigned-attempt-${{ github.run_attempt }}
+          path: staging
+      - name: Sign published binaries
+        if: inputs.projects != '[]'
+        uses: leosac/github-actions/actions/sign-files@main
+        with:
+          directory: staging/publish
+          patterns: ${{ inputs.signing-patterns }}
+          thumbprint: ${{ inputs.signing-thumbprint }}
+          subject-name: ${{ inputs.signing-subject-name }}
+          timestamp-url: ${{ inputs.signing-timestamp-url }}
+          prepare-command: ${{ inputs.signing-prepare-command }}
+      - name: Sign installers
+        if: inputs.installers != '[]'
+        uses: leosac/github-actions/actions/sign-files@main
+        with:
+          directory: staging/installers
+          patterns: |
+            *.msi
+            *.exe
+          thumbprint: ${{ inputs.signing-thumbprint }}
+          subject-name: ${{ inputs.signing-subject-name }}
+          timestamp-url: ${{ inputs.signing-timestamp-url }}
+          prepare-command: ${{ inputs.signing-prepare-command }}
+      - name: Upload signed deliverable staging
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: staging-signed-attempt-${{ github.run_attempt }}
+          path: staging
+          if-no-files-found: error
+
+  package:
+    needs: [build, sign]
+    if: ${{ !cancelled() && needs.build.result == 'success' && (needs.sign.result == 'success' || needs.sign.result == 'skipped') && (inputs.projects != '[]' || inputs.installers != '[]') }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download deliverable staging
+        uses: actions/download-artifact@v8.0.2
+        with:
+          name: staging-${{ needs.sign.result == 'success' && 'signed' || 'unsigned' }}-attempt-${{ github.run_attempt }}
+          path: staging
+      - name: Package deliverables
+        uses: leosac/github-actions/actions/package-deliverables@main
+        with:
+          staging-directory: staging
+          version: ${{ needs.build.outputs.version }}
+      - name: Upload deliverables
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: deliverables-release-attempt-${{ github.run_attempt }}
           path: deliverables
           if-no-files-found: error
 
