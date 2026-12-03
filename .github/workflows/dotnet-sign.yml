@@ -175,7 +175,7 @@ jobs:
           path: staging/installers
           if-no-files-found: error
 
-  package:
+  package-deliverables:
     needs: [prepare, sign-binaries, rebuild-installers, sign-installers]
     if: ${{ !cancelled() && needs.prepare.result == 'success' && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') && (needs.sign-binaries.result == 'success' || needs.sign-installers.result == 'success') }}
     runs-on: ubuntu-latest

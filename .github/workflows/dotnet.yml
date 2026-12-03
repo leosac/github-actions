@@ -183,7 +183,7 @@ jobs:
           path: artifacts
           if-no-files-found: error
 
-  package:
+  package-deliverables:
     needs: build
     if: inputs.projects != '[]' || inputs.installers != '[]'
     runs-on: ubuntu-latest
