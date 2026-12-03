@@ -88,6 +88,7 @@ runs:
           const releases = await github.paginate(github.rest.repos.listReleases, {owner, repo, per_page: 100});
           if (releases.some(r => r.tag_name === tag)) throw new Error('A release already exists for this tag. Resolve it explicitly before retrying.');
           const fs = require('fs');
+          const path = require('path');
           const categories = process.env.CATEGORIES ? JSON.parse(process.env.CATEGORIES) : [
             {title: 'Features', labels: ['enhancement', 'feature'], prefixes: ['feat']},
             {title: 'Fixes', labels: ['bug', 'fix'], prefixes: ['fix']},
