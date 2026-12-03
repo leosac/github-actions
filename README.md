@@ -226,6 +226,25 @@ A draft GitHub Release is created with automatically generated release notes (cu
 
 Only NuGet artifacts are supported initially. Missing packages fail explicitly; other artifact publishers can be added as separate reusable promotion workflows later. Once promoted, release assets remain independent of Actions artifact expiration, while pre-promotion builds must still have their retained Actions artifacts available. This workflow does not configure artifact retention or an archive fallback.
 
+## FTP publication of installers
+
+Optionally, promotion also uploads signed MSIs to an FTP server, only in the caller-owned `publish` job (after the approval, before the GitHub Release is published; the generic tag-build publish is unaffected). Pass `ftp-targets` to the `publish-nuget` action, mapping MSI file name wildcards to absolute remote directories, so several MSIs can go to different locations:
+
+```yaml
+      - uses: leosac/github-actions/actions/publish-nuget@main
+        env:
+          FTP_HOST: ${{ secrets.FTP_HOST }}
+          FTP_USERNAME: ${{ secrets.FTP_USERNAME }}
+          FTP_PASSWORD: ${{ secrets.FTP_PASSWORD }}
+        with:
+          # existing inputs...
+          ftp-targets: >-
+            [{"pattern":"product-*.msi","directory":"/releases/product"},
+             {"pattern":"agent-*.msi","directory":"/releases/agent"}]
+```
+
+The server and credentials come only from the `FTP_HOST`, `FTP_USERNAME` and `FTP_PASSWORD` environment variables (optional `FTP_PORT`, default 21). Connections use explicit TLS (FTPS); plain FTP requires `FTP_ALLOW_PLAIN: 'true'`. Only checksum-verified `.msi` deliverables are uploaded; a pattern matching no MSI fails the job. Files are uploaded under a `.part` name and renamed, replacing an existing file of the same name. Missing directories are created. MSIs matched by no pattern are not uploaded. `actions/publish-ftp` can also be used on its own.
+
 ## Test summary composite action
 
 For projects that keep their own build/test steps:

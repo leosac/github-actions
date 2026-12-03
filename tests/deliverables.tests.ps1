@@ -60,6 +60,20 @@ try {
 	Assert-Throws { & (Join-Path $actions 'publish-binaries' 'publish-projects.ps1') -Projects '[{"name":"../x","project":"a.csproj"}]' -OutputDirectory $root } 'Invalid project name'
 	Assert-Throws { & (Join-Path $actions 'publish-binaries' 'publish-projects.ps1') -Projects '[{"name":"a","project":"a.csproj","runtimes":["win x64"]}]' -OutputDirectory $root } 'Invalid runtime'
 	Assert-Throws { & (Join-Path $actions 'build-wix' 'build-installers.ps1') -Installers '[{"name":"a","project":"a.wixproj","properties":{"bad name":"1"}}]' -Version '1.0' -BuildDirectory $root } 'Invalid MSBuild property'
+
+	# FTP targets map MSI names to remote directories and are validated before any connection.
+	$ftp = Join-Path $actions 'publish-ftp' 'publish-ftp.ps1'
+	$msis = Join-Path $root 'msis'
+	New-Item -ItemType Directory -Path $msis | Out-Null
+	foreach ($name in 'a-1.0.msi', 'b-1.0.msi', 'c-1.0.msi', 'a-1.0.zip') { Set-Content -LiteralPath (Join-Path $msis $name) -Value 'x' }
+	$plan = @(& $ftp -Directory $msis -Targets '[{"pattern":"a-*.msi","directory":"/rel/a/"},{"pattern":"b-*.msi","directory":"/rel/b"}]' -ListOnly)
+	if ($plan.Count -ne 2 -or ($plan | Where-Object { $_.Name -eq 'a-1.0.msi' }).Directory -ne '/rel/a' -or ($plan | Where-Object { $_.Name -eq 'c-1.0.msi' })) { throw 'FTP plan must map only matched MSIs to their directories.' }
+	Assert-Throws { & $ftp -Directory $msis -Targets '[{"pattern":"none-*.msi","directory":"/x"}]' -ListOnly } 'matches no MSI'
+	Assert-Throws { & $ftp -Directory $msis -Targets '[{"pattern":"a-*.msi","directory":"/x/../y"}]' -ListOnly } 'Invalid FTP directory'
+	Assert-Throws { & $ftp -Directory $msis -Targets '[{"pattern":"a-*.msi","directory":"rel"}]' -ListOnly } 'Invalid FTP directory'
+	Assert-Throws { & $ftp -Directory $msis -Targets '[{"pattern":"*.msi","directory":"/x"},{"pattern":"a-*.msi","directory":"/x"}]' -ListOnly } 'Duplicate FTP destination'
+	$env:FTP_HOST = ''
+	Assert-Throws { & $ftp -Directory $msis -Targets '[{"pattern":"a-*.msi","directory":"/x"}]' } 'FTP_HOST'
 }
 finally { Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue }
 Write-Output 'Deliverable tests passed.'

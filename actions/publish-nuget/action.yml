@@ -27,6 +27,10 @@ inputs:
     description: Optional JSON array of {title, labels, prefixes} overriding the default changelog categories.
     required: false
     default: ''
+  ftp-targets:
+    description: 'Optional JSON array of {pattern, directory} publishing verified MSI installers to FTP(S); server and credentials come from the FTP_HOST, FTP_USERNAME and FTP_PASSWORD environment variables of the calling job.'
+    required: false
+    default: ''
 runs:
   using: composite
   steps:
@@ -153,6 +157,11 @@ runs:
           dotnet nuget push $file.FullName --source https://api.nuget.org/v3/index.json --api-key $env:NUGET_API_KEY
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         }
+    - name: Publish MSI installers to FTP
+      if: inputs.ftp-targets != ''
+      uses: leosac/github-actions/actions/publish-ftp@main
+      with:
+        targets: ${{ inputs.ftp-targets }}
     - name: Attach packages and publish release
       uses: actions/github-script@v9.0.0
       env:
