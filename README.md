@@ -259,11 +259,11 @@ jobs:
       docker: true
 ```
 
-It builds with `dotnet.yml` (including tests), signs with `codesign.yml` on the dedicated signing runner, then FTP and Docker jobs publish with the secrets of a separate **`weekly`** environment (`FTP_HOST`, `FTP_USERNAME`, `FTP_PASSWORD`, optional `FTP_PORT`, `DOCKERHUB_USERNAME`, `DOCKERHUB_TOKEN`). Create that environment without required reviewers, restrict its deployment branches to the default branch, and use credentials limited to the weekly locations (FTP directory, Docker repository). Leave `solution` empty for Docker-only weekly builds. Scheduled workflows run only on the default branch and GitHub disables them after 60 days without repository activity.
+It builds with `dotnet.yml` (including tests), signs with `codesign.yml` on the dedicated signing runner, then FTP and Docker jobs publish using a separate **`weekly`** environment. Set `FTP_HOST`, `FTP_USERNAME`, and `DOCKERHUB_USERNAME` as environment variables and `FTP_PASSWORD` and `DOCKERHUB_TOKEN` as environment secrets; `FTP_PORT` is an optional variable (default 21). For compatibility, the host, usernames, and port also fall back to secrets of the same names when the corresponding variables are unset. Create the environment without required reviewers, restrict its deployment branches to the default branch, and use credentials limited to the weekly locations (FTP directory, Docker repository). Leave `solution` empty for Docker-only weekly builds. Scheduled workflows run only on the default branch and GitHub disables them after 60 days without repository activity.
 
 ### Snapshot builds
 
-Call the same workflow with `channel: snapshot` from a `workflow_dispatch` workflow to publish a manual snapshot of any branch, version `<next patch>-snapshot.<YYYYMMDD>.<run number>` (for example `1.2.1-snapshot.20261203.57`). The version is stamped into the build (`apply-version` of `dotnet.yml`). After signing, jobs running in the protected **`publish`** environment (approval and secrets reused; override with `environment`) publish NuGet packages (`package-path`) to GitHub Packages only (never nuget.org), signed MSIs to a `snapshots` subdirectory of each `ftp-targets` directory, and the Docker image tagged with the snapshot version (never `latest`). No GitHub Release is created.
+Call the same workflow with `channel: snapshot` from a `workflow_dispatch` workflow to publish a manual snapshot of any branch, version `<next patch>-snapshot.<YYYYMMDD>.<run number>` (for example `1.2.1-snapshot.20261203.57`). The version is stamped into the build (`apply-version` of `dotnet.yml`). After signing, jobs running in the protected **`publish`** environment (approval, variables, and secrets reused; override with `environment`) publish NuGet packages (`package-path`) to GitHub Packages only (never nuget.org), signed MSIs to a `snapshots` subdirectory of each `ftp-targets` directory, and the Docker image tagged with the snapshot version (never `latest`). No GitHub Release is created. Configure the same FTP and Docker variables and secrets described for weekly builds in the `publish` environment.
 
 ```yaml
 name: Snapshot
@@ -292,8 +292,8 @@ Optionally, promotion also uploads signed MSIs to an FTP server, only in the cal
 ```yaml
       - uses: leosac/github-actions/actions/publish-release@main
         env:
-          FTP_HOST: ${{ secrets.FTP_HOST }}
-          FTP_USERNAME: ${{ secrets.FTP_USERNAME }}
+          FTP_HOST: ${{ vars.FTP_HOST }}
+          FTP_USERNAME: ${{ vars.FTP_USERNAME }}
           FTP_PASSWORD: ${{ secrets.FTP_PASSWORD }}
         with:
           # existing inputs...

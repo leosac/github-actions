@@ -75,6 +75,14 @@ try {
 	$env:FTP_HOST = ''
 	Assert-Throws { & $ftp -Directory $msis -Targets '[{"pattern":"a-*.msi","directory":"/x"}]' } 'FTP_HOST'
 
+	$workflow = Get-Content -LiteralPath (Join-Path $PSScriptRoot '..' '.github' 'workflows' 'prerelease.yml') -Raw
+	foreach ($name in 'FTP_HOST', 'FTP_USERNAME', 'FTP_PORT') {
+		$expected = "$($name): `${{ vars.$name || secrets.$name }}"
+		if (-not $workflow.Contains($expected)) { throw "Pre-release FTP must prefer the $name variable and fall back to its secret." }
+	}
+	if (-not $workflow.Contains('FTP_PASSWORD: ${{ secrets.FTP_PASSWORD }}')) { throw 'Pre-release FTP must use the password secret.' }
+	if (-not $workflow.Contains('username: ${{ vars.DOCKERHUB_USERNAME || secrets.DOCKERHUB_USERNAME }}')) { throw 'Pre-release Docker must prefer the username variable and fall back to its secret.' }
+	if (-not $workflow.Contains('password: ${{ secrets.DOCKERHUB_TOKEN }}')) { throw 'Pre-release Docker must use the token secret.' }
 }
 finally { Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue }
 Write-Output 'Deliverable tests passed.'
