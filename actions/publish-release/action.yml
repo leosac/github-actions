@@ -1,5 +1,5 @@
-name: Publish verified NuGet release
-description: Publish checked packages from a caller-owned, environment-protected job using NuGet Trusted Publishing.
+name: Publish verified release
+description: Publish checked NuGet packages, installers, binaries and Docker images and create the GitHub Release from a caller-owned, environment-protected job.
 inputs:
   build-run-id:
     description: Verified original build run ID.
@@ -31,10 +31,22 @@ inputs:
     description: 'Optional JSON array of {pattern, directory} publishing verified MSI installers to FTP(S); server and credentials come from the FTP_HOST, FTP_USERNAME and FTP_PASSWORD environment variables of the calling job.'
     required: false
     default: ''
-  docker-images:
-    description: 'Optional (empty disables Docker; use [{}] for the defaults: image owner/repo in lowercase, root Dockerfile) JSON array of {image, dockerfile, context}: images built from the verified commit and pushed to Docker Hub as the version tag, and as latest when the commit is on the default branch and the release is not a prerelease. Credentials come from the DOCKERHUB_USERNAME and DOCKERHUB_TOKEN environment variables of the calling job.'
+  docker:
+    description: Build the Docker image at the verified commit and push it to Docker Hub. Credentials come from the DOCKERHUB_USERNAME and DOCKERHUB_TOKEN environment variables of the calling job.
+    required: false
+    default: 'false'
+  docker-image:
+    description: Docker Hub repository such as myorg/myimage; defaults to the lowercased GitHub repository.
     required: false
     default: ''
+  dockerfile:
+    description: Dockerfile path relative to the repository root.
+    required: false
+    default: Dockerfile
+  docker-context:
+    description: Docker build context relative to the repository root.
+    required: false
+    default: .
 runs:
   using: composite
   steps:
@@ -169,36 +181,44 @@ runs:
         targets: ${{ inputs.ftp-targets }}
     - name: Determine Docker tags
       id: docker
-      if: inputs.docker-images != ''
+      if: inputs.docker == 'true'
       uses: actions/github-script@v9.0.0
       env:
         RELEASE_TAG: ${{ inputs.tag }}
         BUILD_SHA: ${{ inputs.build-sha }}
         PRERELEASE: ${{ inputs.prerelease }}
+        DOCKER_IMAGE: ${{ inputs.docker-image }}
       with:
         script: |
           const {owner, repo} = context.repo;
+          const image = process.env.DOCKER_IMAGE || `${owner}/${repo}`.toLowerCase();
+          if (!/^[a-z0-9]+(?:[._-][a-z0-9]+)*(?:\/[a-z0-9]+(?:[._-][a-z0-9]+)*)*$/.test(image)) throw new Error(`Invalid Docker image name '${image}'.`);
           const {data: repository} = await github.rest.repos.get({owner, repo});
           const {data: comparison} = await github.rest.repos.compareCommitsWithBasehead({owner, repo, basehead: `${repository.default_branch}...${process.env.BUILD_SHA}`});
-          const onDefaultBranch = ['behind', 'identical'].includes(comparison.status);
-          core.setOutput('version', process.env.RELEASE_TAG.replace(/^v/i, ''));
-          core.setOutput('latest', String(onDefaultBranch && process.env.PRERELEASE !== 'true'));
-    - name: Check out verified source for Docker images
-      if: inputs.docker-images != ''
+          const latest = ['behind', 'identical'].includes(comparison.status) && process.env.PRERELEASE !== 'true';
+          const version = process.env.RELEASE_TAG.replace(/^v/i, '');
+          core.setOutput('tags', [`${image}:${version}`, ...(latest ? [`${image}:latest`] : [])].join('\n'));
+    - name: Check out verified source for Docker image
+      if: inputs.docker == 'true'
       uses: actions/checkout@v7.0.1
       with:
         ref: ${{ inputs.build-sha }}
         path: docker-source
         persist-credentials: false
-    - name: Build and push Docker images
-      if: inputs.docker-images != ''
-      uses: leosac/github-actions/actions/publish-docker@main
+    - name: Log in to Docker Hub
+      if: inputs.docker == 'true'
+      uses: docker/login-action@v4.8.0
       with:
-        images: ${{ inputs.docker-images }}
-        source-directory: docker-source
-        version: ${{ steps.docker.outputs.version }}
-        latest: ${{ steps.docker.outputs.latest }}
-        push: 'true'
+        username: ${{ env.DOCKERHUB_USERNAME }}
+        password: ${{ env.DOCKERHUB_TOKEN }}
+    - name: Build and push Docker image
+      if: inputs.docker == 'true'
+      uses: docker/build-push-action@v7.4.0
+      with:
+        context: docker-source/${{ inputs.docker-context }}
+        file: docker-source/${{ inputs.dockerfile }}
+        push: true
+        tags: ${{ steps.docker.outputs.tags }}
     - name: Attach packages and publish release
       uses: actions/github-script@v9.0.0
       env:

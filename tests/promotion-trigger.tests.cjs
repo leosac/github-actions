@@ -72,7 +72,8 @@ test('all external action references use the verified latest stable releases', (
   const releases = {
     'actions/checkout': 'v7.0.1', 'actions/setup-dotnet': 'v6.1.0',
     'actions/upload-artifact': 'v7.0.2', 'actions/download-artifact': 'v8.0.2',
-    'actions/github-script': 'v9.0.0', 'NuGet/login': 'v1.2.0'
+    'actions/github-script': 'v9.0.0', 'NuGet/login': 'v1.2.0',
+    'docker/login-action': 'v4.8.0', 'docker/build-push-action': 'v7.4.0'
   };
   for (const file of fs.readdirSync(workflowsDirectory).filter(file => file.endsWith('.yml'))) {
     const text = fs.readFileSync(path.join(workflowsDirectory, file), 'utf8');
@@ -183,6 +184,15 @@ test('promotion signs before publishing unless a verified signing run is provide
   assert.match(workflow, /run\.head_sha !== process\.env\.BUILD_SHA/);
   assert.match(workflow, /if: \$\{\{ !inputs\.sign && inputs\.signing-run-id == '' \}\}/);
   assert.match(workflow, /pattern: deliverables-signed-attempt-/);
+});
+
+test('docker images are pushed only from the verified commit, latest only from the default branch, and weekly uses the weekly tag', () => {
+  assert.match(publish, /ref: \$\{\{ inputs\.build-sha \}\}\r?\n\s+path: docker-source/);
+  assert.match(publish, /\['behind', 'identical'\]\.includes\(comparison\.status\) && process\.env\.PRERELEASE !== 'true'/);
+  const weekly = fs.readFileSync(path.join(workflowsDirectory, 'weekly.yml'), 'utf8');
+  assert.match(weekly, /\$base-weekly/);
+  assert.match(weekly, /environment: \$\{\{ inputs\.environment \}\}/);
+  assert.doesNotMatch(weekly, /latest\b.*docker|:latest/);
 });
 
 const attachmentSection = publish.split(/^    - name: /m).find(value => value.startsWith('Attach packages and publish release'));
