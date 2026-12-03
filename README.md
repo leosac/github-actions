@@ -258,7 +258,7 @@ jobs:
       docker: true
 ```
 
-It builds with `dotnet.yml` (including tests), signs with `dotnet-sign.yml` on the dedicated signing runner, then FTP and Docker jobs publish with the secrets of a separate **`weekly`** environment (`FTP_HOST`, `FTP_USERNAME`, `FTP_PASSWORD`, optional `FTP_PORT`, `DOCKERHUB_USERNAME`, `DOCKERHUB_TOKEN`). Create that environment without required reviewers, restrict its deployment branches to the default branch, and use credentials limited to the weekly locations (FTP directory, Docker repository). Leave `solution` empty for Docker-only weekly builds. Scheduled workflows run only on the default branch and GitHub disables them after 60 days without repository activity.
+It builds with `dotnet.yml` (including tests), signs with `codesign.yml` on the dedicated signing runner, then FTP and Docker jobs publish with the secrets of a separate **`weekly`** environment (`FTP_HOST`, `FTP_USERNAME`, `FTP_PASSWORD`, optional `FTP_PORT`, `DOCKERHUB_USERNAME`, `DOCKERHUB_TOKEN`). Create that environment without required reviewers, restrict its deployment branches to the default branch, and use credentials limited to the weekly locations (FTP directory, Docker repository). Leave `solution` empty for Docker-only weekly builds. Scheduled workflows run only on the default branch and GitHub disables them after 60 days without repository activity.
 
 ## FTP publication of installers
 

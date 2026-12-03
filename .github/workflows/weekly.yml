@@ -112,7 +112,7 @@ jobs:
   sign:
     needs: [prepare, build]
     if: inputs.solution != '' && (inputs.projects != '[]' || inputs.installers != '[]')
-    uses: leosac/github-actions/.github/workflows/dotnet-sign.yml@main
+    uses: leosac/github-actions/.github/workflows/codesign.yml@main
     with:
       build-run-id: ${{ github.run_id }}
       build-attempt: ${{ github.run_attempt }}
