@@ -177,7 +177,7 @@ test('preparation exports verified identity and publishing action retains integr
   assert.match(publish, /Package hash mismatch/);
 });
 
-const attachmentSection = publish.split(/^    - name: /m).find(value => value.startsWith('Attach packages and reports and publish release'));
+const attachmentSection = publish.split(/^    - name: /m).find(value => value.startsWith('Attach packages and publish release'));
 assert.ok(attachmentSection, 'Missing release attachment step');
 const attachmentMatch = attachmentSection.match(/^        script: \|\r?\n((?: {10}[^\r\n]*(?:\r?\n|$)|[ \t]*\r?\n)*)/m);
 assert.ok(attachmentMatch, 'Missing release attachment script');
@@ -217,17 +217,15 @@ function attachmentFixture({ emptyPackage = false, failUpload = false } = {}) {
   return { calls, notices, run: () => attachRelease(github, { repo: { owner: 'owner', repo: 'repo' } }, core, mockRequire, { env: { RELEASE_ID: '123' } }) };
 }
 
-test('publishes the release with nonempty assets and explicitly skips empty reports', async () => {
+test('publishes the release attaching only package assets', async () => {
   const f = attachmentFixture();
   await f.run();
   assert.deepEqual(f.calls, [
     ['upload', 'package.nupkg', 'package bytes'],
-    ['upload', 'packages.json', 'manifest'],
     ['publish', false],
     ['summary']
   ]);
-  assert.equal(f.notices.length, 1);
-  assert.match(f.notices[0], /Skipping empty release report: .*dependency-audit\.stderr\.log/);
+  assert.equal(f.notices.length, 0);
 });
 
 test('rejects empty package assets instead of publishing the release', async () => {

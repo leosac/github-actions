@@ -126,7 +126,7 @@ runs:
           dotnet nuget push $file.FullName --source https://api.nuget.org/v3/index.json --api-key $env:NUGET_API_KEY
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         }
-    - name: Attach packages and reports and publish release
+    - name: Attach packages and publish release
       uses: actions/github-script@v9.0.0
       env:
         RELEASE_ID: ${{ steps.release.outputs.id }}
