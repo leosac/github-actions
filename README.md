@@ -81,13 +81,6 @@ All matching packages are archived and published on tags. To run just one test p
 | `projects` | `[]` | JSON array of executables, services or tools to `dotnet publish` and zip: `{"name", "project", "runtimes": ["win-x64"], "self-contained": false, "single-file": false}`. Archives are named `<name>-<version>-<rid>.zip`. |
 | `installers` | `[]` | JSON array of WiX (v4+ SDK-style) projects: `{"name", "project", "properties": {"ProductVersion": "{version}"}}`. Produces the `.msi`/bundle `.exe`; requires a Windows runner. |
 | `version` | Tag without `v`, else `0.0.0-sha.<commit>` | Version used in deliverable names and `{version}` property values. |
-| `sign` | `false` | Run the separate signing job. Signing is also enabled when a thumbprint is set. |
-| `signing-runner` | `self-hosted` | Runner label, or JSON array of labels (for example `["self-hosted","windows","signing"]`), of the dedicated Windows runner holding the certificate. |
-| `signing-subject-name` | `Leosac` | Certificate subject name (`signtool /n`). |
-| `signing-thumbprint` | Empty | Certificate SHA-1 thumbprint; takes priority over the subject name. |
-| `signing-patterns` | `*.exe` | Newline-separated wildcards of published binaries to sign (for example add `MyCompany.*.dll`). Installers always match `*.msi` and `*.exe`. |
-| `signing-timestamp-url` | `http://time.certum.pl` | Timestamp server (`signtool /t`). |
-| `signing-prepare-command` | Empty | Optional PowerShell run once before signing, for example to open the certificate session. |
 
 ```yaml
 jobs:
@@ -102,17 +95,45 @@ jobs:
          {"name":"product-service","project":"Service/Service.csproj"}]
       installers: >-
         [{"name":"product","project":"Installer/Installer.wixproj","properties":{"ProductVersion":"{version}"}}]
-      sign: true
-      signing-runner: '["self-hosted","windows","signing"]'
 ```
 
 Only marked **deliverables** reach a GitHub Release: NuGet packages (`.nupkg`/`.snupkg`), binary zips, installers and a `SHA256SUMS-*.txt` file. Reports, manifests and intermediates stay as workflow artifacts. Each deliverable is recorded with its kind (`binary` or `installer`) and SHA256 in a manifest, which promotion verifies before publishing; the release notes list them in a **Downloads** table. The promotion flow below is unchanged: one approval publishes NuGet packages (only if the build produced any, so `nuget-user` is then optional) and creates the release with all deliverables.
 
-The workflow runs as separate jobs: **build** (your `runner`: restore, build, tests, NuGet upload, `dotnet publish`, WiX; uploads unsigned staging), optional **sign** (only on `signing-runner`) and **package** (Ubuntu: zips, marks deliverables, uploads). The reusable pieces can also be used independently: `actions/publish-binaries`, `actions/build-wix`, `actions/sign-files`, `actions/package-deliverables`, `actions/collect-deliverables` and `actions/verify-deliverables`.
+The workflow runs as separate jobs: **build** (your `runner`: restore, build, tests, NuGet upload, `dotnet publish`, WiX; uploads unsigned staging) and **package** (Ubuntu: zips, marks deliverables, uploads `deliverables-unsigned-attempt-N`). Every commit therefore produces **unsigned** binaries and installers only. The reusable pieces can also be used independently: `actions/publish-binaries`, `actions/build-wix`, `actions/sign-files`, `actions/package-deliverables`, `actions/collect-deliverables` and `actions/verify-deliverables`.
 
 ### Code signing (Certum EV)
 
-EV keys are not exportable, so signing needs the certificate in the Windows certificate store of a **dedicated Windows runner** (Certum SimplySign or the EV token connected) with Windows SDK `signtool.exe` and PowerShell 7 (`pwsh`). Point `signing-runner` at it and set `sign: true`. That runner only downloads the unsigned staging artifact, runs `signtool sign /fd SHA256 /t <timestamp-url> /n Leosac <file>` on matching files (override the name with `signing-subject-name`, or pass `signing-thumbprint`, which takes priority), and uploads the signed result; it never zips, builds, creates manifests or releases. Use `signing-prepare-command` if a session must be opened first. Build, test and WiX runners are chosen independently with `runner`. DLLs packed inside `.nupkg` files are not re-signed, and signing the inner MSIs/engine of a WiX bundle requires the project's own sign step.
+Signing is a separate, on-demand run of `.github/workflows/dotnet-sign.yml`, so builds (and tag promotion triggers) are never blocked waiting for it. EV keys are not exportable, so it needs the certificate in the Windows certificate store of a **dedicated Windows runner** labelled `leosac-signing` by default (`signing-runner`; Certum SimplySign or the EV token connected) with Windows SDK `signtool.exe` and PowerShell 7 (`pwsh`). That runner only downloads, signs (`signtool sign /fd SHA256 /t <timestamp-url> /n Leosac <file>`; `signing-subject-name` overrides the name, and `signing-thumbprint` takes priority) and uploads; builds, zips, manifests and releases run elsewhere. Other inputs: `signing-patterns` (default `*.exe`, add for example `Product.*.dll`), `signing-timestamp-url` (default `http://time.certum.pl`), `signing-prepare-command`, `installer-runner` (default `windows-latest`), `projects`, `installers` and `version` (same values as the build).
+
+Order of the signing run: (1) sign the published DLLs/EXEs on the signing runner; (2) rebuild the WiX installers on `installer-runner` from the signed binaries; (3) sign the MSI/EXE installers on the signing runner; (4) package signed deliverables as `deliverables-signed-attempt-N`. Unsigned artifacts stay on the build run, signed ones are on the signing run.
+
+For (2) your WiX project must take the binaries to embed from the `SignedBinariesPath` MSBuild property when set (laid out as `<SignedBinariesPath>/<project name>/<runtime>/...`) instead of rebuilding them. Add a caller workflow on the default branch to launch signing manually:
+
+```yaml
+name: Sign
+on:
+  workflow_dispatch:
+    inputs:
+      build-run-id:
+        description: Successful build run ID to sign
+        required: true
+        type: string
+permissions:
+  contents: read
+  actions: read
+jobs:
+  sign:
+    uses: leosac/github-actions/.github/workflows/dotnet-sign.yml@main
+    with:
+      build-run-id: ${{ inputs.build-run-id }}
+      projects: '[{"name":"product-cli","project":"Cli/Cli.csproj"}]'   # same JSON as the build
+      installers: '[{"name":"product","project":"Installer/Installer.wixproj"}]'
+      signing-patterns: |
+        *.exe
+        Product.*.dll
+```
+
+On tag builds signing stays available the same way, and promotion can sign for you: give `promote-nuget.yml` `sign: true` plus the same `projects`, `installers` and `signing-*` inputs, and it runs the signing workflow before the security checks and the single approval, then publishes the signed deliverables. If you already signed manually, pass that run as `signing-run-id` (and its workflow path as `signing-workflow`, default `.github/workflows/sign.yml`); promotion checks that it succeeded for the same commit and publishes its deliverables instead of signing again. Without `sign` or `signing-run-id`, unsigned deliverables are promoted. DLLs packed inside `.nupkg` files are not re-signed, and signing the inner MSIs/engine of a WiX bundle requires the project's own sign step.
 
 ## Manual NuGet promotion
 

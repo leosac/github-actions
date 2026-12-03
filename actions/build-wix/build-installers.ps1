@@ -4,7 +4,8 @@ param(
 	[Parameter(Mandatory = $true)]
 	[string] $Version,
 	[Parameter(Mandatory = $true)]
-	[string] $BuildDirectory
+	[string] $BuildDirectory,
+	[string] $SignedBinaries = ''
 )
 
 $ErrorActionPreference = 'Stop'
@@ -16,6 +17,7 @@ foreach ($entry in $entries) {
 	if (-not $names.Add($entry.name)) { throw "Duplicate installer name: $($entry.name)" }
 	$target = Join-Path $BuildDirectory $entry.name
 	$arguments = @('build', $entry.project, '--configuration', 'Release', '--output', $target)
+	if ($SignedBinaries) { $arguments += "-p:SignedBinariesPath=$([System.IO.Path]::GetFullPath($SignedBinaries))" }
 	if ($entry.properties) {
 		foreach ($property in $entry.properties.PSObject.Properties) {
 			if ($property.Name -notmatch '^[A-Za-z_][A-Za-z0-9_]*$') { throw "Invalid MSBuild property name '$($property.Name)' for installer '$($entry.name)'." }

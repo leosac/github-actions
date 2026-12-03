@@ -1,6 +1,6 @@
 name: .NET library
 
-# Backward-compatible entry point; new callers should use dotnet.yml, which also supports executables, installers and signing.
+# Backward-compatible entry point; new callers should use dotnet.yml, which also supports executables and installers.
 on:
   workflow_call:
     inputs:

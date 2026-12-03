@@ -169,12 +169,20 @@ test('annotated tags resolve to the verified commit', async () => {
 test('preparation exports verified identity and publishing action retains integrity guards', () => {
   assert.match(workflow, /tag: \$\{\{ steps\.provenance\.outputs\.tag \}\}/);
   assert.match(workflow, /value: \$\{\{ jobs\.verify\.outputs\.tag \}\}/);
-  assert.match(workflow, /if: needs\.verify\.outputs\.tag != ''/);
+  assert.match(workflow, /needs\.verify\.outputs\.tag != ''/);
   assert.doesNotMatch(workflow, /^  publish:/m);
   assert.match(publish, /RELEASE_TAG: \$\{\{ inputs\.tag \}\}/);
   assert.match(publish, /Source build changed during promotion/);
   assert.match(publish, /Tag moved during promotion/);
   assert.match(publish, /Package hash mismatch/);
+});
+
+test('promotion signs before publishing unless a verified signing run is provided', () => {
+  assert.match(workflow, /if: inputs\.sign && inputs\.signing-run-id == '' && needs\.verify\.outputs\.tag != ''/);
+  assert.match(workflow, /needs: \[verify, sign\]/);
+  assert.match(workflow, /run\.head_sha !== process\.env\.BUILD_SHA/);
+  assert.match(workflow, /if: \$\{\{ !inputs\.sign && inputs\.signing-run-id == '' \}\}/);
+  assert.match(workflow, /pattern: deliverables-signed-attempt-/);
 });
 
 const attachmentSection = publish.split(/^    - name: /m).find(value => value.startsWith('Attach packages and publish release'));

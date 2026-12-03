@@ -47,34 +47,6 @@ on:
         description: Version used in deliverable names; defaults to the tag without a leading v, or 0.0.0-sha.<commit>.
         type: string
         default: ''
-      sign:
-        description: Sign binaries and installers in a separate job on signing-runner, using the certificate subject name.
-        type: boolean
-        default: false
-      signing-runner:
-        description: Runner label (or JSON array of labels) of the dedicated Windows runner holding the signing certificate, for example Certum EV. It only downloads, signs and uploads files.
-        type: string
-        default: self-hosted
-      signing-subject-name:
-        description: Certificate subject name (signtool /n) used when signing.
-        type: string
-        default: Leosac
-      signing-thumbprint:
-        description: Certificate thumbprint; takes priority over the subject name and enables signing by itself.
-        type: string
-        default: ''
-      signing-patterns:
-        description: Newline-separated wildcards of published binaries to sign (for example *.exe and MyCompany.*.dll); installers are always matched on *.msi and *.exe.
-        type: string
-        default: '*.exe'
-      signing-timestamp-url:
-        description: Timestamp server (signtool /t).
-        type: string
-        default: http://time.certum.pl
-      signing-prepare-command:
-        description: Optional PowerShell command run before signing (for example to open a certificate session).
-        type: string
-        default: ''
 
 permissions:
   contents: read
@@ -211,54 +183,15 @@ jobs:
           path: artifacts
           if-no-files-found: error
 
-  sign:
+  package:
     needs: build
-    if: (inputs.sign || inputs.signing-thumbprint != '') && (inputs.projects != '[]' || inputs.installers != '[]')
-    runs-on: ${{ startsWith(inputs.signing-runner, '[') && fromJSON(inputs.signing-runner) || inputs.signing-runner }}
+    if: inputs.projects != '[]' || inputs.installers != '[]'
+    runs-on: ubuntu-latest
     steps:
       - name: Download unsigned deliverable staging
         uses: actions/download-artifact@v8.0.2
         with:
           name: staging-unsigned-attempt-${{ github.run_attempt }}
-          path: staging
-      - name: Sign published binaries
-        if: inputs.projects != '[]'
-        uses: leosac/github-actions/actions/sign-files@main
-        with:
-          directory: staging/publish
-          patterns: ${{ inputs.signing-patterns }}
-          thumbprint: ${{ inputs.signing-thumbprint }}
-          subject-name: ${{ inputs.signing-subject-name }}
-          timestamp-url: ${{ inputs.signing-timestamp-url }}
-          prepare-command: ${{ inputs.signing-prepare-command }}
-      - name: Sign installers
-        if: inputs.installers != '[]'
-        uses: leosac/github-actions/actions/sign-files@main
-        with:
-          directory: staging/installers
-          patterns: |
-            *.msi
-            *.exe
-          thumbprint: ${{ inputs.signing-thumbprint }}
-          subject-name: ${{ inputs.signing-subject-name }}
-          timestamp-url: ${{ inputs.signing-timestamp-url }}
-          prepare-command: ${{ inputs.signing-prepare-command }}
-      - name: Upload signed deliverable staging
-        uses: actions/upload-artifact@v7.0.2
-        with:
-          name: staging-signed-attempt-${{ github.run_attempt }}
-          path: staging
-          if-no-files-found: error
-
-  package:
-    needs: [build, sign]
-    if: ${{ !cancelled() && needs.build.result == 'success' && (needs.sign.result == 'success' || needs.sign.result == 'skipped') && (inputs.projects != '[]' || inputs.installers != '[]') }}
-    runs-on: ubuntu-latest
-    steps:
-      - name: Download deliverable staging
-        uses: actions/download-artifact@v8.0.2
-        with:
-          name: staging-${{ needs.sign.result == 'success' && 'signed' || 'unsigned' }}-attempt-${{ github.run_attempt }}
           path: staging
       - name: Package deliverables
         uses: leosac/github-actions/actions/package-deliverables@main
@@ -268,7 +201,7 @@ jobs:
       - name: Upload deliverables
         uses: actions/upload-artifact@v7.0.2
         with:
-          name: deliverables-release-attempt-${{ github.run_attempt }}
+          name: deliverables-unsigned-attempt-${{ github.run_attempt }}
           path: deliverables
           if-no-files-found: error
 
