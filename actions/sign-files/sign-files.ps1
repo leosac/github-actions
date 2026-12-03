@@ -3,6 +3,7 @@ param(
 	[string] $Directory,
 	[string] $Patterns = '*.exe',
 	[string] $Thumbprint = '',
+	[string] $SubjectName = 'Leosac',
 	[string] $TimestampUrl = 'http://time.certum.pl',
 	[string] $PrepareCommand = '',
 	[string] $SigntoolPath = '',
@@ -10,11 +11,13 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-if (-not $Thumbprint) {
+if (-not $Thumbprint -and -not $SubjectName) {
 	Write-Output 'Code signing is not configured; skipping.'
 	return
 }
-if ($Thumbprint -notmatch '^[0-9A-Fa-f]{40}$') { throw 'signing-thumbprint must be the 40-character SHA-1 thumbprint of the certificate.' }
+if ($Thumbprint -and $Thumbprint -notmatch '^[0-9A-Fa-f]{40}$') { throw 'signing-thumbprint must be the 40-character SHA-1 thumbprint of the certificate.' }
+# The thumbprint takes priority over the subject name.
+$certificate = if ($Thumbprint) { @('/sha1', $Thumbprint) } else { @('/n', $SubjectName) }
 if ($TimestampUrl -notmatch '^https?://') { throw 'signing-timestamp-url must be an http(s) URL.' }
 $wildcards = @($Patterns -split '[\r\n]+' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
 if ($wildcards.Count -eq 0) { throw 'At least one signing pattern is required when signing is configured.' }
@@ -48,7 +51,7 @@ if (-not $SigntoolPath) {
 	}
 }
 foreach ($target in $targets) {
-	& $SigntoolPath sign /sha1 $Thumbprint /fd sha256 /tr $TimestampUrl /td sha256 $target.FullName
+	& $SigntoolPath sign @certificate /fd sha256 /t $TimestampUrl $target.FullName
 	if ($LASTEXITCODE -ne 0) { throw "Signing failed for $($target.Name) (exit $LASTEXITCODE)." }
 	& $SigntoolPath verify /pa $target.FullName
 	if ($LASTEXITCODE -ne 0) { throw "Signature verification failed for $($target.Name) (exit $LASTEXITCODE)." }

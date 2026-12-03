@@ -81,9 +81,11 @@ All matching packages are archived and published on tags. To run just one test p
 | `projects` | `[]` | JSON array of executables, services or tools to `dotnet publish` and zip: `{"name", "project", "runtimes": ["win-x64"], "self-contained": false, "single-file": false}`. Archives are named `<name>-<version>-<rid>.zip`. |
 | `installers` | `[]` | JSON array of WiX (v4+ SDK-style) projects: `{"name", "project", "properties": {"ProductVersion": "{version}"}}`. Produces the `.msi`/bundle `.exe`; requires a Windows runner. |
 | `version` | Tag without `v`, else `0.0.0-sha.<commit>` | Version used in deliverable names and `{version}` property values. |
-| `signing-thumbprint` | Empty | Authenticode certificate thumbprint. Signing is off when empty. |
+| `sign` | `false` | Enable signing with the certificate subject name. Signing is also enabled when a thumbprint is set. |
+| `signing-subject-name` | `Leosac` | Certificate subject name (`signtool /n`). |
+| `signing-thumbprint` | Empty | Certificate SHA-1 thumbprint; takes priority over the subject name. |
 | `signing-patterns` | `*.exe` | Newline-separated wildcards of published binaries to sign (for example add `MyCompany.*.dll`). Installers always match `*.msi` and `*.exe`. |
-| `signing-timestamp-url` | `http://time.certum.pl` | RFC 3161 timestamp server. |
+| `signing-timestamp-url` | `http://time.certum.pl` | Timestamp server (`signtool /t`). |
 | `signing-prepare-command` | Empty | Optional PowerShell run once before signing, for example to open the certificate session. |
 
 ```yaml
@@ -99,7 +101,7 @@ jobs:
          {"name":"product-service","project":"Service/Service.csproj"}]
       installers: >-
         [{"name":"product","project":"Installer/Installer.wixproj","properties":{"ProductVersion":"{version}"}}]
-      signing-thumbprint: ${{ vars.SIGNING_THUMBPRINT }}
+      sign: true
 ```
 
 Only marked **deliverables** reach a GitHub Release: NuGet packages (`.nupkg`/`.snupkg`), binary zips, installers and a `SHA256SUMS-*.txt` file. Reports, manifests and intermediates stay as workflow artifacts. Each deliverable is recorded with its kind (`binary` or `installer`) and SHA256 in a manifest, which promotion verifies before publishing; the release notes list them in a **Downloads** table. The promotion flow below is unchanged: one approval publishes NuGet packages (only if the build produced any, so `nuget-user` is then optional) and creates the release with all deliverables.
@@ -108,7 +110,7 @@ The reusable pieces can also be used independently: `actions/publish-binaries`, 
 
 ### Code signing (Certum EV)
 
-EV keys are not exportable, so signing needs the certificate available in the Windows certificate store of the runner: use a **self-hosted Windows runner** with Certum SimplySign (cloud) or the EV token connected, and Windows SDK `signtool.exe` installed. Pass the certificate SHA-1 thumbprint (not a secret) as `signing-thumbprint`; use `signing-prepare-command` if a session must be opened first. Binaries are signed before they are zipped, and installers after they are built. Signing is not supported on GitHub-hosted runners, and DLLs packed inside `.nupkg` files are not re-signed. For WiX bundles, signing the inner MSIs/engine requires the project's own sign step.
+EV keys are not exportable, so signing needs the certificate available in the Windows certificate store of the runner: use a **self-hosted Windows runner** with Certum SimplySign (cloud) or the EV token connected, and Windows SDK `signtool.exe` installed. Set `sign: true` to run `signtool sign /fd SHA256 /t <timestamp-url> /n Leosac <file>` (override the name with `signing-subject-name`, or pass `signing-thumbprint`, which takes priority); use `signing-prepare-command` if a session must be opened first. Binaries are signed before they are zipped, and installers after they are built. Signing is not supported on GitHub-hosted runners, and DLLs packed inside `.nupkg` files are not re-signed. For WiX bundles, signing the inner MSIs/engine requires the project's own sign step.
 
 ## Manual NuGet promotion
 

@@ -47,8 +47,16 @@ on:
         description: Version used in deliverable names; defaults to the tag without a leading v, or 0.0.0-sha.<commit>.
         type: string
         default: ''
+      sign:
+        description: Sign binaries and installers with the certificate subject name (requires a Windows runner with the certificate, for example Certum EV on a self-hosted runner).
+        type: boolean
+        default: false
+      signing-subject-name:
+        description: Certificate subject name (signtool /n) used when signing.
+        type: string
+        default: Leosac
       signing-thumbprint:
-        description: Certificate thumbprint for Authenticode signing (for example Certum EV on a self-hosted Windows runner); empty disables signing.
+        description: Certificate thumbprint; takes priority over the subject name and enables signing by itself.
         type: string
         default: ''
       signing-patterns:
@@ -56,7 +64,7 @@ on:
         type: string
         default: '*.exe'
       signing-timestamp-url:
-        description: RFC 3161 timestamp server.
+        description: Timestamp server (signtool /t).
         type: string
         default: http://time.certum.pl
       signing-prepare-command:
@@ -184,6 +192,8 @@ jobs:
         with:
           projects: ${{ inputs.projects }}
           version: ${{ steps.version.outputs.value }}
+          sign: ${{ inputs.sign }}
+          signing-subject-name: ${{ inputs.signing-subject-name }}
           signing-thumbprint: ${{ inputs.signing-thumbprint }}
           signing-patterns: ${{ inputs.signing-patterns }}
           signing-timestamp-url: ${{ inputs.signing-timestamp-url }}
@@ -194,6 +204,8 @@ jobs:
         with:
           installers: ${{ inputs.installers }}
           version: ${{ steps.version.outputs.value }}
+          sign: ${{ inputs.sign }}
+          signing-subject-name: ${{ inputs.signing-subject-name }}
           signing-thumbprint: ${{ inputs.signing-thumbprint }}
           signing-timestamp-url: ${{ inputs.signing-timestamp-url }}
           signing-prepare-command: ${{ inputs.signing-prepare-command }}

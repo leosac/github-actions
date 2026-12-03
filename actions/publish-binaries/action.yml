@@ -10,14 +10,20 @@ inputs:
   output-directory:
     description: Directory receiving the zip archives.
     default: deliverables/binaries
+  sign:
+    description: Set to true to sign with the certificate subject name (or thumbprint when given); signing is also enabled when a thumbprint is set.
+    default: 'false'
   signing-thumbprint:
-    description: Certificate thumbprint; signing is skipped when empty.
+    description: Certificate thumbprint; takes priority over the subject name.
     default: ''
+  signing-subject-name:
+    description: Certificate subject name (signtool /n).
+    default: Leosac
   signing-patterns:
     description: Newline-separated file name wildcards to sign in the published output.
     default: '*.exe'
   signing-timestamp-url:
-    description: RFC 3161 timestamp server.
+    description: Timestamp server (signtool /t).
     default: http://time.certum.pl
   signing-prepare-command:
     description: Optional PowerShell command run before signing.
@@ -34,11 +40,13 @@ runs:
         $ErrorActionPreference = 'Stop'
         & (Join-Path $env:PUBLISH_ACTION_PATH 'publish-projects.ps1') -Projects $env:PUBLISH_PROJECTS -OutputDirectory 'artifacts/publish'
     - name: Sign published binaries
+      if: inputs.sign == 'true' || inputs.signing-thumbprint != ''
       uses: leosac/github-actions/actions/sign-files@main
       with:
         directory: artifacts/publish
         patterns: ${{ inputs.signing-patterns }}
         thumbprint: ${{ inputs.signing-thumbprint }}
+        subject-name: ${{ inputs.signing-subject-name }}
         timestamp-url: ${{ inputs.signing-timestamp-url }}
         prepare-command: ${{ inputs.signing-prepare-command }}
     - name: Package binaries

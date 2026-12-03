@@ -10,16 +10,22 @@ inputs:
   output-directory:
     description: Directory receiving the installers.
     default: deliverables/installers
+  sign:
+    description: Set to true to sign with the certificate subject name (or thumbprint when given); signing is also enabled when a thumbprint is set.
+    default: 'false'
   signing-thumbprint:
-    description: Certificate thumbprint; signing is skipped when empty.
+    description: Certificate thumbprint; takes priority over the subject name.
     default: ''
+  signing-subject-name:
+    description: Certificate subject name (signtool /n).
+    default: Leosac
   signing-patterns:
     description: Newline-separated file name wildcards to sign among the installers.
     default: |
       *.msi
       *.exe
   signing-timestamp-url:
-    description: RFC 3161 timestamp server.
+    description: Timestamp server (signtool /t).
     default: http://time.certum.pl
   signing-prepare-command:
     description: Optional PowerShell command run before signing.
@@ -37,11 +43,13 @@ runs:
         $ErrorActionPreference = 'Stop'
         & (Join-Path $env:WIX_ACTION_PATH 'build-installers.ps1') -Installers $env:WIX_INSTALLERS -Version $env:WIX_VERSION -BuildDirectory 'artifacts/installers'
     - name: Sign installers
+      if: inputs.sign == 'true' || inputs.signing-thumbprint != ''
       uses: leosac/github-actions/actions/sign-files@main
       with:
         directory: artifacts/installers
         patterns: ${{ inputs.signing-patterns }}
         thumbprint: ${{ inputs.signing-thumbprint }}
+        subject-name: ${{ inputs.signing-subject-name }}
         timestamp-url: ${{ inputs.signing-timestamp-url }}
         prepare-command: ${{ inputs.signing-prepare-command }}
     - name: Collect installers
