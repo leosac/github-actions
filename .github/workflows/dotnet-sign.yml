@@ -76,7 +76,8 @@ jobs:
           $ErrorActionPreference = 'Stop'
           if ($env:BUILD_RUN_ID -notmatch '^[1-9][0-9]*$') { throw 'Invalid build run ID.' }
           $run = gh api "repos/$env:GITHUB_REPOSITORY/actions/runs/$env:BUILD_RUN_ID" | ConvertFrom-Json
-          if ($run.status -ne 'completed' -or $run.conclusion -ne 'success' -or $run.event -ne 'push' -or $run.head_repository.full_name -ne $env:GITHUB_REPOSITORY) {
+          $sameRun = $env:BUILD_RUN_ID -eq $env:GITHUB_RUN_ID
+          if (-not $sameRun -and ($run.status -ne 'completed' -or $run.conclusion -ne 'success' -or $run.event -ne 'push' -or $run.head_repository.full_name -ne $env:GITHUB_REPOSITORY)) {
             throw 'Expected a successful push build from this repository.'
           }
           $version = $env:INPUT_VERSION

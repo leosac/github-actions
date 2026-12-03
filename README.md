@@ -228,9 +228,37 @@ A draft GitHub Release is created with automatically generated release notes (cu
 
 Only NuGet artifacts are supported initially. Missing packages fail explicitly; other artifact publishers can be added as separate reusable promotion workflows later. Once promoted, release assets remain independent of Actions artifact expiration, while pre-promotion builds must still have their retained Actions artifacts available. This workflow does not configure artifact retention or an archive fallback.
 
-### Docker images
+### Docker image
 
-Docker is independent of the .NET workflow. Add a job calling `leosac/github-actions/.github/workflows/docker.yml@main` with `docker-images` (JSON array of `{"image": "myorg/myimage", "dockerfile": "Dockerfile", "context": "."}`; paths relative to the repository, defaults shown) (optional; defaults to `[{}]`, meaning image `owner/repo` in lowercase and the root `Dockerfile`) to validate on every run that the images build, in parallel with the `dotnet.yml` job; nothing is pushed or kept. Images are built and pushed **only at promotion**: pass the same JSON as `docker-images` to the `publish-release` action (use `[{}]` for the defaults; empty disables Docker publication) in the caller-owned `publish` job. After the approval it checks out the verified commit, builds the images, and pushes `<version>` (the tag without `v`) to Docker Hub, plus `latest` only when the commit is on the default branch and the release is not a prerelease. Define `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN` (an access token limited to those repositories) as secrets of the protected `publish` environment and pass them as `env` of the job. The login happens after the build, so build steps never see the credentials. The pushed image is rebuilt from the tagged source rather than reused from the build, so pin base images by digest if you need reproducibility.
+Docker is independent of the .NET workflow and uses the official Docker actions. Add a job calling `leosac/github-actions/.github/workflows/docker.yml@main` (inputs `dockerfile` and `context`, defaults `Dockerfile` and `.`) to validate on every run that the image builds, in parallel with the `dotnet.yml` job; nothing is pushed or kept. The image is built and pushed **only at promotion**: pass `docker: 'true'` to the `publish-release` action in the caller-owned `publish` job (optional `docker-image`, default the lowercased `owner/repo`; `dockerfile`; `docker-context`). After the approval it checks out the verified commit, builds, and pushes `<version>` (the tag without `v`) to Docker Hub, plus `latest` only when the commit is on the default branch and the release is not a prerelease. Define `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN` (an access token limited to the repository) as secrets of the protected `publish` environment and pass them as `env` of the job. The image is rebuilt from the tagged source rather than reused from the build, so pin base images by digest if you need reproducibility. A second image needs a second `publish-release` step or job.
+
+## Weekly builds
+
+`.github/workflows/weekly.yml` publishes a moving **`<latest release>-weekly`** channel (for example `1.2.3-weekly`, or `0.0.0-weekly` before any release) of the default branch, without approval: signed MSI installers to FTP and/or a Docker Hub image. Each run overwrites the previous weekly files and tag. It creates no GitHub Release and publishes no NuGet package. Call it from a scheduled workflow:
+
+```yaml
+name: Weekly
+on:
+  schedule:
+    - cron: '0 3 * * 1'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+  packages: write
+jobs:
+  weekly:
+    uses: leosac/github-actions/.github/workflows/weekly.yml@main
+    secrets: inherit
+    with:
+      solution: Product.sln
+      installers: '[{"name":"product","project":"Installer/Installer.wixproj","properties":{"ProductVersion":"{version}"}}]'
+      projects: '[{"name":"product-cli","project":"Cli/Cli.csproj"}]'
+      ftp-targets: '[{"pattern":"product-*.msi","directory":"/weekly/product"}]'
+      docker: true
+```
+
+It builds with `dotnet.yml` (including tests), signs with `dotnet-sign.yml` on the dedicated signing runner, then FTP and Docker jobs publish with the secrets of a separate **`weekly`** environment (`FTP_HOST`, `FTP_USERNAME`, `FTP_PASSWORD`, optional `FTP_PORT`, `DOCKERHUB_USERNAME`, `DOCKERHUB_TOKEN`). Create that environment without required reviewers, restrict its deployment branches to the default branch, and use credentials limited to the weekly locations (FTP directory, Docker repository). Leave `solution` empty for Docker-only weekly builds. Scheduled workflows run only on the default branch and GitHub disables them after 60 days without repository activity.
 
 ## FTP publication of installers
 
