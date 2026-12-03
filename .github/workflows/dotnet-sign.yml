@@ -135,7 +135,6 @@ jobs:
         uses: actions/download-artifact@v8.0.2
         with:
           name: staging-signed-binaries-attempt-${{ github.run_attempt }}
-          retention-days: 1
           path: signed-binaries
       - name: Rebuild installers from signed binaries
         uses: leosac/github-actions/actions/build-wix@main
@@ -159,7 +158,6 @@ jobs:
         uses: actions/download-artifact@v8.0.2
         with:
           name: staging-installers-rebuilt-attempt-${{ github.run_attempt }}
-          retention-days: 1
           path: staging/installers
       - name: Sign installers
         uses: leosac/github-actions/actions/sign-files@main
@@ -190,14 +188,12 @@ jobs:
         uses: actions/download-artifact@v8.0.2
         with:
           name: staging-signed-binaries-attempt-${{ github.run_attempt }}
-          retention-days: 1
           path: staging/publish
       - name: Download signed installers
         if: needs.sign-installers.result == 'success'
         uses: actions/download-artifact@v8.0.2
         with:
           name: staging-installers-signed-attempt-${{ github.run_attempt }}
-          retention-days: 1
           path: staging/installers
       - name: Package signed deliverables
         uses: leosac/github-actions/actions/package-deliverables@main

@@ -193,7 +193,6 @@ jobs:
         uses: actions/download-artifact@v8.0.2
         with:
           name: staging-unsigned-attempt-${{ github.run_attempt }}
-          retention-days: 1
           path: staging
       - name: Package deliverables
         uses: leosac/github-actions/actions/package-deliverables@main
