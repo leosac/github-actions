@@ -22,6 +22,10 @@ inputs:
   prerelease:
     description: Whether the GitHub Release is a prerelease.
     required: true
+  changelog-categories:
+    description: Optional JSON array of {title, labels, prefixes} overriding the default changelog categories.
+    required: false
+    default: ''
 runs:
   using: composite
   steps:
@@ -45,6 +49,7 @@ runs:
         BUILD_RUN_ID: ${{ inputs.build-run-id }}
         BUILD_ATTEMPT: ${{ inputs.build-attempt }}
         PRERELEASE: ${{ inputs.prerelease }}
+        CATEGORIES: ${{ inputs.changelog-categories }}
       with:
         script: |
           const {owner, repo} = context.repo;
@@ -56,8 +61,46 @@ runs:
           if (object.type !== 'commit' || object.sha !== process.env.BUILD_SHA) throw new Error('Tag moved during promotion.');
           const releases = await github.paginate(github.rest.repos.listReleases, {owner, repo, per_page: 100});
           if (releases.some(r => r.tag_name === tag)) throw new Error('A release already exists for this tag. Resolve it explicitly before retrying.');
-          const {data: notes} = await github.rest.repos.generateReleaseNotes({owner, repo, tag_name: tag});
-          const body = `${notes.body}\n\nSource build: https://github.com/${owner}/${repo}/actions/runs/${process.env.BUILD_RUN_ID}\nPromotion: https://github.com/${owner}/${repo}/actions/runs/${context.runId}\nCommit: ${process.env.BUILD_SHA}`;
+          const fs = require('fs');
+          const categories = process.env.CATEGORIES ? JSON.parse(process.env.CATEGORIES) : [
+            {title: 'Features', labels: ['enhancement', 'feature'], prefixes: ['feat']},
+            {title: 'Fixes', labels: ['bug', 'fix'], prefixes: ['fix']},
+            {title: 'Dependencies', labels: ['dependencies'], prefixes: ['deps', 'build']},
+            {title: 'Maintenance', labels: ['maintenance', 'documentation'], prefixes: ['chore', 'ci', 'docs', 'refactor', 'test', 'perf', 'style']},
+          ];
+          const other = {title: 'Other changes', labels: [], prefixes: []};
+          const sections = new Map([...categories, other].map(c => [c.title, []]));
+          const previous = releases.filter(r => !r.draft && r.tag_name !== tag).sort((a, b) => new Date(b.created_at) - new Date(a.created_at))[0];
+          const commits = previous
+            ? await github.paginate(github.rest.repos.compareCommitsWithBasehead, {owner, repo, basehead: `${previous.tag_name}...${tag}`, per_page: 100})
+            : (await github.rest.repos.listCommits({owner, repo, sha: process.env.BUILD_SHA, per_page: 100})).data;
+          const seen = new Set();
+          for (const c of commits) {
+            if (c.parents && c.parents.length > 1) continue;
+            const {data: prs} = await github.rest.repos.listPullRequestsAssociatedWithCommit({owner, repo, commit_sha: c.sha});
+            const pr = prs.find(p => p.merged_at);
+            const subject = c.commit.message.split('\n')[0];
+            const key = pr ? `pr${pr.number}` : c.sha;
+            if (seen.has(key)) continue;
+            seen.add(key);
+            const title = pr ? pr.title : subject;
+            const author = pr ? pr.user.login : (c.author ? c.author.login : c.commit.author.name);
+            const ref = pr ? `#${pr.number}` : `\`${c.sha.slice(0, 7)}\``;
+            const labels = pr ? pr.labels.map(l => l.name.toLowerCase()) : [];
+            const prefix = (/^(\w+)(\([^)]*\))?!?:/.exec(title) || [])[1];
+            const category = categories.find(x => (x.labels || []).some(l => labels.includes(l))) || categories.find(x => prefix && (x.prefixes || []).includes(prefix.toLowerCase())) || other;
+            sections.get(category.title).push(`- ${title.replace(/^\w+(\([^)]*\))?!?:\s*/, '')} (${ref}) @${author}`);
+          }
+          const changelog = [...sections].filter(([, items]) => items.length).map(([name, items]) => `### ${name}\n${items.join('\n')}`).join('\n\n') || '_No changes since the previous release._';
+          const packages = fs.readdirSync('promotion-packages', {recursive: true}).map(String).filter(f => /\.s?nupkg$/.test(f) && !f.endsWith('.snupkg')).map(f => path.basename(f, '.nupkg')).map(n => {
+            const m = /^(.+?)\.(\d+(?:\.\d+)*(?:[-+].*)?)$/.exec(n);
+            return m ? {id: m[1], version: m[2]} : {id: n, version: ''};
+          });
+          const table = packages.length ? `| Package | Version | Install |\n|---|---|---|\n${packages.map(p => `| [${p.id}](https://www.nuget.org/packages/${p.id}/${p.version}) | ${p.version} | \`dotnet add package ${p.id} --version ${p.version}\` |`).join('\n')}` : '';
+          const {data: notes} = await github.rest.repos.generateReleaseNotes({owner, repo, tag_name: tag, ...(previous ? {previous_tag_name: previous.tag_name} : {})});
+          const contributors = (/## New Contributors[\s\S]*?(?=\n\*\*Full Changelog|\n## |$)/.exec(notes.body) || [''])[0].trim();
+          const compare = previous ? `\n\n**Full changelog**: https://github.com/${owner}/${repo}/compare/${previous.tag_name}...${tag}` : '';
+          const body = [`## What's changed\n\n${changelog}`, table && `## NuGet packages\n\n${table}`, contributors, `${compare}\n\n---\nSource build: https://github.com/${owner}/${repo}/actions/runs/${process.env.BUILD_RUN_ID} · Promotion: https://github.com/${owner}/${repo}/actions/runs/${context.runId} · Commit: ${process.env.BUILD_SHA}\n\nSecurity and integrity reports are available as artifacts of the promotion run.`].filter(Boolean).join('\n\n');
           const {data: release} = await github.rest.repos.createRelease({owner, repo, tag_name: tag, name: tag, body, draft: true, prerelease: process.env.PRERELEASE === 'true'});
           core.setOutput('id', String(release.id));
     - name: Log in to nuget.org with Trusted Publishing
@@ -93,22 +136,17 @@ runs:
           const path = require('path');
           const {owner, repo} = context.repo;
           const release_id = Number(process.env.RELEASE_ID);
-          async function attach(directory, allowEmpty) {
+          async function attach(directory) {
             for (const entry of fs.readdirSync(directory, {withFileTypes: true})) {
               const file = path.join(directory, entry.name);
-              if (entry.isDirectory()) await attach(file, allowEmpty);
-              else {
+              if (entry.isDirectory()) await attach(file);
+              else if (/\.s?nupkg$/.test(entry.name)) {
                 const data = fs.readFileSync(file);
-                if (data.length === 0) {
-                  if (!allowEmpty) throw new Error(`Cannot attach empty package asset: ${file}`);
-                  core.notice(`Skipping empty release report: ${file}`);
-                  continue;
-                }
+                if (data.length === 0) throw new Error(`Cannot attach empty package asset: ${file}`);
                 await github.rest.repos.uploadReleaseAsset({owner, repo, release_id, name: entry.name, data});
               }
             }
           }
-          await attach('promotion-packages', false);
-          await attach('promotion-reports', true);
+          await attach('promotion-packages');
           const {data: release} = await github.rest.repos.updateRelease({owner, repo, release_id, draft: false});
           await core.summary.addHeading('Promotion complete').addLink('GitHub Release', release.html_url).write();
