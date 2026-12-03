@@ -33,7 +33,7 @@ on:
       nuget-user:
         description: Deprecated; pass the NuGet username of the policy creator to the caller's publish job.
         type: string
-        required: true
+        default: ''
       prerelease:
         description: Deprecated; configure prerelease on the caller's publish job.
         type: boolean
@@ -159,7 +159,28 @@ jobs:
           run-id: ${{ inputs.build-run-id }}
           pattern: nuget-*-attempt-${{ needs.verify.outputs.attempt }}
           path: promotion-packages
+      - name: Download original build deliverables
+        uses: actions/download-artifact@v8.0.2
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.build-run-id }}
+          pattern: deliverables-*-attempt-${{ needs.verify.outputs.attempt }}
+          merge-multiple: true
+          path: promotion-deliverables
+      - name: Require packages or deliverables
+        if: hashFiles('promotion-packages/**', 'promotion-deliverables/**') == ''
+        shell: pwsh
+        run: throw 'The original build produced neither NuGet packages nor deliverables to promote.'
+      - name: Prepare reports directory
+        shell: pwsh
+        run: New-Item -ItemType Directory -Path promotion-reports -Force | Out-Null
+      - name: Verify original deliverables
+        if: hashFiles('promotion-deliverables/**') != ''
+        uses: leosac/github-actions/actions/verify-deliverables@main
+        with:
+          directory: promotion-deliverables
       - name: Audit dependencies and validate packages
+        if: hashFiles('promotion-packages/**') != ''
         uses: leosac/github-actions/actions/nuget-promotion-checks@main
         with:
           solution: ${{ inputs.solution }}
@@ -170,10 +191,18 @@ jobs:
         with:
           name: promotion-security-reports-attempt-${{ github.run_attempt }}
           path: promotion-reports
-          if-no-files-found: error
+          if-no-files-found: ignore
       - name: Upload checked packages
+        if: hashFiles('promotion-packages/**') != ''
         uses: actions/upload-artifact@v7.0.2
         with:
           name: promotion-checked-packages-attempt-${{ github.run_attempt }}
           path: promotion-packages
+          if-no-files-found: error
+      - name: Upload checked deliverables
+        if: hashFiles('promotion-deliverables/**') != ''
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: promotion-checked-deliverables-attempt-${{ github.run_attempt }}
+          path: promotion-deliverables
           if-no-files-found: error

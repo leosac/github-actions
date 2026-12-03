@@ -1,0 +1,52 @@
+name: Publish binaries
+description: Publish executables, services and tools with dotnet publish, optionally sign them, and zip them as release deliverables.
+inputs:
+  projects:
+    description: 'JSON array of {name, project, runtimes, self-contained, single-file}. Without runtimes a portable framework-dependent build is produced.'
+    required: true
+  version:
+    description: Version used in archive names.
+    required: true
+  output-directory:
+    description: Directory receiving the zip archives.
+    default: deliverables/binaries
+  signing-thumbprint:
+    description: Certificate thumbprint; signing is skipped when empty.
+    default: ''
+  signing-patterns:
+    description: Newline-separated file name wildcards to sign in the published output.
+    default: '*.exe'
+  signing-timestamp-url:
+    description: RFC 3161 timestamp server.
+    default: http://time.certum.pl
+  signing-prepare-command:
+    description: Optional PowerShell command run before signing.
+    default: ''
+runs:
+  using: composite
+  steps:
+    - name: Publish projects
+      shell: pwsh
+      env:
+        PUBLISH_PROJECTS: ${{ inputs.projects }}
+        PUBLISH_ACTION_PATH: ${{ github.action_path }}
+      run: |
+        $ErrorActionPreference = 'Stop'
+        & (Join-Path $env:PUBLISH_ACTION_PATH 'publish-projects.ps1') -Projects $env:PUBLISH_PROJECTS -OutputDirectory 'artifacts/publish'
+    - name: Sign published binaries
+      uses: leosac/github-actions/actions/sign-files@main
+      with:
+        directory: artifacts/publish
+        patterns: ${{ inputs.signing-patterns }}
+        thumbprint: ${{ inputs.signing-thumbprint }}
+        timestamp-url: ${{ inputs.signing-timestamp-url }}
+        prepare-command: ${{ inputs.signing-prepare-command }}
+    - name: Package binaries
+      shell: pwsh
+      env:
+        PUBLISH_VERSION: ${{ inputs.version }}
+        PUBLISH_OUTPUT: ${{ inputs.output-directory }}
+        PUBLISH_ACTION_PATH: ${{ github.action_path }}
+      run: |
+        $ErrorActionPreference = 'Stop'
+        & (Join-Path $env:PUBLISH_ACTION_PATH 'package-binaries.ps1') -PublishDirectory 'artifacts/publish' -Version $env:PUBLISH_VERSION -OutputDirectory $env:PUBLISH_OUTPUT

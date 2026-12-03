@@ -17,8 +17,9 @@ inputs:
     description: SDK versions to install for publication.
     required: true
   nuget-user:
-    description: NuGet username of the trusted policy creator.
-    required: true
+    description: NuGet username of the trusted policy creator; required only when the build produced NuGet packages.
+    required: false
+    default: ''
   prerelease:
     description: Whether the GitHub Release is a prerelease.
     required: true
@@ -34,12 +35,33 @@ runs:
         dotnet-version: ${{ inputs.dotnet-version }}
     - uses: actions/download-artifact@v8.0.2
       with:
-        name: promotion-checked-packages-attempt-${{ github.run_attempt }}
+        pattern: promotion-checked-packages-attempt-${{ github.run_attempt }}
+        merge-multiple: true
         path: promotion-packages
     - uses: actions/download-artifact@v8.0.2
       with:
-        name: promotion-security-reports-attempt-${{ github.run_attempt }}
+        pattern: promotion-checked-deliverables-attempt-${{ github.run_attempt }}
+        merge-multiple: true
+        path: promotion-deliverables
+    - uses: actions/download-artifact@v8.0.2
+      with:
+        pattern: promotion-security-reports-attempt-${{ github.run_attempt }}
+        merge-multiple: true
         path: promotion-reports
+    - name: Verify deliverables
+      if: hashFiles('promotion-deliverables/**') != ''
+      uses: leosac/github-actions/actions/verify-deliverables@main
+      with:
+        directory: promotion-deliverables
+    - name: Detect NuGet packages
+      id: packages
+      shell: pwsh
+      run: |
+        $ErrorActionPreference = 'Stop'
+        $found = (Test-Path -LiteralPath 'promotion-packages') -and @(Get-ChildItem -LiteralPath 'promotion-packages' -Filter '*.nupkg' -File -Recurse).Count -gt 0
+        $deliverables = (Test-Path -LiteralPath 'promotion-deliverables') -and @(Get-ChildItem -LiteralPath 'promotion-deliverables' -File -Recurse).Count -gt 0
+        if (-not $found -and -not $deliverables) { throw 'Nothing to publish: no NuGet packages or deliverables were found.' }
+        "any=$($found.ToString().ToLowerInvariant())" | Add-Content -LiteralPath $env:GITHUB_OUTPUT
     - name: Recheck source identity and create draft release
       id: release
       uses: actions/github-script@v9.0.0
@@ -92,23 +114,28 @@ runs:
             sections.get(category.title).push(`- ${title.replace(/^\w+(\([^)]*\))?!?:\s*/, '')} (${ref}) @${author}`);
           }
           const changelog = [...sections].filter(([, items]) => items.length).map(([name, items]) => `### ${name}\n${items.join('\n')}`).join('\n\n') || '_No changes since the previous release._';
-          const packages = fs.readdirSync('promotion-packages', {recursive: true}).map(String).filter(f => /\.s?nupkg$/.test(f) && !f.endsWith('.snupkg')).map(f => path.basename(f, '.nupkg')).map(n => {
+          const packages = (fs.existsSync('promotion-packages') ? fs.readdirSync('promotion-packages', {recursive: true}).map(String) : []).filter(f => /\.s?nupkg$/.test(f) && !f.endsWith('.snupkg')).map(f => path.basename(f, '.nupkg')).map(n => {
             const m = /^(.+?)\.(\d+(?:\.\d+)*(?:[-+].*)?)$/.exec(n);
             return m ? {id: m[1], version: m[2]} : {id: n, version: ''};
           });
           const table = packages.length ? `| Package | Version | Install |\n|---|---|---|\n${packages.map(p => `| [${p.id}](https://www.nuget.org/packages/${p.id}/${p.version}) | ${p.version} | \`dotnet add package ${p.id} --version ${p.version}\` |`).join('\n')}` : '';
+          const deliverables = fs.existsSync('promotion-deliverables') ? fs.readdirSync('promotion-deliverables').filter(f => /^deliverables-.*\.json$/.test(f)).flatMap(f => JSON.parse(fs.readFileSync(path.join('promotion-deliverables', f), 'utf8'))) : [];
+          const kinds = {installer: 'Installer', binary: 'Binary'};
+          const downloads = deliverables.length ? `| File | Type | Size | SHA256 |\n|---|---|---|---|\n${deliverables.map(d => `| [${d.filename}](https://github.com/${owner}/${repo}/releases/download/${tag}/${encodeURIComponent(d.filename)}) | ${kinds[d.kind] || d.kind} | ${(d.size / 1048576).toFixed(1)} MB | \`${d.sha256.slice(0, 12)}…\` |`).join('\n')}\n\nFull checksums are in the attached SHA256SUMS file(s).` : '';
           const {data: notes} = await github.rest.repos.generateReleaseNotes({owner, repo, tag_name: tag, ...(previous ? {previous_tag_name: previous.tag_name} : {})});
           const contributors = (/## New Contributors[\s\S]*?(?=\n\*\*Full Changelog|\n## |$)/.exec(notes.body) || [''])[0].trim();
           const compare = previous ? `\n\n**Full changelog**: https://github.com/${owner}/${repo}/compare/${previous.tag_name}...${tag}` : '';
-          const body = [`## What's changed\n\n${changelog}`, table && `## NuGet packages\n\n${table}`, contributors, `${compare}\n\n---\nSource build: https://github.com/${owner}/${repo}/actions/runs/${process.env.BUILD_RUN_ID} · Promotion: https://github.com/${owner}/${repo}/actions/runs/${context.runId} · Commit: ${process.env.BUILD_SHA}\n\nSecurity and integrity reports are available as artifacts of the promotion run.`].filter(Boolean).join('\n\n');
+          const body = [`## What's changed\n\n${changelog}`, downloads && `## Downloads\n\n${downloads}`, table && `## NuGet packages\n\n${table}`, contributors, `${compare}\n\n---\nSource build: https://github.com/${owner}/${repo}/actions/runs/${process.env.BUILD_RUN_ID} · Promotion: https://github.com/${owner}/${repo}/actions/runs/${context.runId} · Commit: ${process.env.BUILD_SHA}\n\nSecurity and integrity reports are available as artifacts of the promotion run.`].filter(Boolean).join('\n\n');
           const {data: release} = await github.rest.repos.createRelease({owner, repo, tag_name: tag, name: tag, body, draft: true, prerelease: process.env.PRERELEASE === 'true'});
           core.setOutput('id', String(release.id));
     - name: Log in to nuget.org with Trusted Publishing
+      if: steps.packages.outputs.any == 'true'
       id: nuget-login
       uses: NuGet/login@v1.2.0
       with:
         user: ${{ inputs.nuget-user }}
     - name: Verify hashes and publish to nuget.org
+      if: steps.packages.outputs.any == 'true'
       shell: pwsh
       env:
         NUGET_API_KEY: ${{ steps.nuget-login.outputs.NUGET_API_KEY }}
@@ -136,17 +163,18 @@ runs:
           const path = require('path');
           const {owner, repo} = context.repo;
           const release_id = Number(process.env.RELEASE_ID);
-          async function attach(directory) {
+          async function attach(directory, accept) {
             for (const entry of fs.readdirSync(directory, {withFileTypes: true})) {
               const file = path.join(directory, entry.name);
-              if (entry.isDirectory()) await attach(file);
-              else if (/\.s?nupkg$/.test(entry.name)) {
+              if (entry.isDirectory()) await attach(file, accept);
+              else if (accept(entry.name)) {
                 const data = fs.readFileSync(file);
-                if (data.length === 0) throw new Error(`Cannot attach empty package asset: ${file}`);
+                if (data.length === 0) throw new Error(`Cannot attach empty release asset: ${file}`);
                 await github.rest.repos.uploadReleaseAsset({owner, repo, release_id, name: entry.name, data});
               }
             }
           }
-          await attach('promotion-packages');
+          if (fs.existsSync('promotion-packages')) await attach('promotion-packages', name => /\.s?nupkg$/.test(name));
+          if (fs.existsSync('promotion-deliverables')) await attach('promotion-deliverables', name => !/^deliverables-.*\.json$/.test(name));
           const {data: release} = await github.rest.repos.updateRelease({owner, repo, release_id, draft: false});
           await core.summary.addHeading('Promotion complete').addLink('GitHub Release', release.html_url).write();

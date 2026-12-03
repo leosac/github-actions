@@ -71,6 +71,45 @@ For VSTest, use a common `test-settings` file whose assembly filters include all
 
 All matching packages are archived and published on tags. To run just one test project, set `test-target: tests/Library.One.Tests/Library.One.Tests.csproj`.
 
+## .NET solutions with executables, installers and signing
+
+`.github/workflows/dotnet.yml` is the general entry point (`dotnet-library.yml` remains as a compatible wrapper for library-only callers). It takes the same inputs as above, with these differences and additions, all optional:
+
+| Input | Default | Description |
+| --- | --- | --- |
+| `package-path` | Empty | NuGet package glob. Leave empty for solutions without packages: GitHub Packages publishing and nuget.org publication are skipped. |
+| `projects` | `[]` | JSON array of executables, services or tools to `dotnet publish` and zip: `{"name", "project", "runtimes": ["win-x64"], "self-contained": false, "single-file": false}`. Archives are named `<name>-<version>-<rid>.zip`. |
+| `installers` | `[]` | JSON array of WiX (v4+ SDK-style) projects: `{"name", "project", "properties": {"ProductVersion": "{version}"}}`. Produces the `.msi`/bundle `.exe`; requires a Windows runner. |
+| `version` | Tag without `v`, else `0.0.0-sha.<commit>` | Version used in deliverable names and `{version}` property values. |
+| `signing-thumbprint` | Empty | Authenticode certificate thumbprint. Signing is off when empty. |
+| `signing-patterns` | `*.exe` | Newline-separated wildcards of published binaries to sign (for example add `MyCompany.*.dll`). Installers always match `*.msi` and `*.exe`. |
+| `signing-timestamp-url` | `http://time.certum.pl` | RFC 3161 timestamp server. |
+| `signing-prepare-command` | Empty | Optional PowerShell run once before signing, for example to open the certificate session. |
+
+```yaml
+jobs:
+  build:
+    uses: leosac/github-actions/.github/workflows/dotnet.yml@main
+    with:
+      runner: windows-latest   # self-hosted runner label when signing
+      solution: Product.sln
+      package-path: Library/bin/Release/*.nupkg
+      projects: >-
+        [{"name":"product-cli","project":"Cli/Cli.csproj","runtimes":["win-x64"],"self-contained":true,"single-file":true},
+         {"name":"product-service","project":"Service/Service.csproj"}]
+      installers: >-
+        [{"name":"product","project":"Installer/Installer.wixproj","properties":{"ProductVersion":"{version}"}}]
+      signing-thumbprint: ${{ vars.SIGNING_THUMBPRINT }}
+```
+
+Only marked **deliverables** reach a GitHub Release: NuGet packages (`.nupkg`/`.snupkg`), binary zips, installers and a `SHA256SUMS-*.txt` file. Reports, manifests and intermediates stay as workflow artifacts. Each deliverable is recorded with its kind (`binary` or `installer`) and SHA256 in a manifest, which promotion verifies before publishing; the release notes list them in a **Downloads** table. The promotion flow below is unchanged: one approval publishes NuGet packages (only if the build produced any, so `nuget-user` is then optional) and creates the release with all deliverables.
+
+The reusable pieces can also be used independently: `actions/publish-binaries`, `actions/build-wix`, `actions/sign-files`, `actions/collect-deliverables` and `actions/verify-deliverables`.
+
+### Code signing (Certum EV)
+
+EV keys are not exportable, so signing needs the certificate available in the Windows certificate store of the runner: use a **self-hosted Windows runner** with Certum SimplySign (cloud) or the EV token connected, and Windows SDK `signtool.exe` installed. Pass the certificate SHA-1 thumbprint (not a secret) as `signing-thumbprint`; use `signing-prepare-command` if a session must be opened first. Binaries are signed before they are zipped, and installers after they are built. Signing is not supported on GitHub-hosted runners, and DLLs packed inside `.nupkg` files are not re-signed. For WiX bundles, signing the inner MSIs/engine requires the project's own sign step.
+
 ## Manual NuGet promotion
 
 The reusable workflow `.github/workflows/promote-nuget.yml` prepares an **existing successful tag build**, without rebuilding its packages. A caller-owned, environment-protected `publish` job invokes the shared `publish-nuget` composite action for nuget.org publication and the GitHub Release. Normal tag builds still publish to GitHub Packages as before. Promotion adds advisory dependency security reports and blocking package integrity checks. Existing callers must migrate to the two-job example below: without `prepare-only: true`, preparation fails explicitly rather than silently skipping publication.

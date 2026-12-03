@@ -1,5 +1,5 @@
 $ErrorActionPreference = 'Stop'
-$workflow = Get-Content -LiteralPath (Join-Path $PSScriptRoot '..\.github\workflows\dotnet-library.yml') -Raw
+$workflow = Get-Content -LiteralPath (Join-Path $PSScriptRoot '..\.github\workflows\dotnet.yml') -Raw
 if ($workflow -notmatch '(?s)test-runner:.*?default: vstest' -or $workflow -notmatch 'TEST_RUNNER: \$\{\{ inputs.test-runner \}\}') {
 	throw 'Runner selection must default to VSTest and reach the test step.'
 }

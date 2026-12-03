@@ -1,0 +1,63 @@
+$ErrorActionPreference = 'Stop'
+$actions = Join-Path $PSScriptRoot '..' 'actions'
+function Assert-Throws([scriptblock] $Script, [string] $Pattern) {
+	try { & $Script } catch {
+		if ($_.Exception.Message -notmatch $Pattern) { throw "Unexpected error '$($_.Exception.Message)'; expected /$Pattern/." }
+		return
+	}
+	throw "Expected failure matching /$Pattern/."
+}
+$root = Join-Path ([System.IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString())
+New-Item -ItemType Directory -Path $root | Out-Null
+try {
+	# Signing is opt-in and validates its configuration.
+	$sign = Join-Path $actions 'sign-files' 'sign-files.ps1'
+	$tree = Join-Path $root 'sign'
+	New-Item -ItemType Directory -Path (Join-Path $tree 'sub') -Force | Out-Null
+	foreach ($name in 'app.exe', 'sub/tool.EXE', 'sub/My.Lib.dll', 'sub/Third.Party.dll') { Set-Content -LiteralPath (Join-Path $tree $name) -Value 'x' }
+	$thumbprint = 'A' * 40
+	if (((& $sign -Directory $tree) -join '') -notmatch 'not configured') { throw 'Signing must be skipped without a thumbprint.' }
+	Assert-Throws { & $sign -Directory $tree -Thumbprint 'abc' } 'thumbprint'
+	Assert-Throws { & $sign -Directory $tree -Thumbprint $thumbprint -TimestampUrl 'ftp://x' } 'timestamp'
+	$listed = @(& $sign -Directory $tree -Thumbprint $thumbprint -Patterns "*.exe`nMy.*.dll" -ListOnly | ForEach-Object { Split-Path $_ -Leaf })
+	if (($listed -join ',') -ne 'app.exe,My.Lib.dll,tool.EXE' -and ($listed -join ',') -ne 'app.exe,tool.EXE,My.Lib.dll') { throw "Unexpected signing targets: $($listed -join ',')" }
+	if ($listed -contains 'Third.Party.dll') { throw 'Unmatched third-party dll must not be signed.' }
+
+	# Deliverables are marked with kind and checksums, and verified before release.
+	$deliverables = Join-Path $root 'deliverables'
+	New-Item -ItemType Directory -Path (Join-Path $deliverables 'binaries'), (Join-Path $deliverables 'installers') -Force | Out-Null
+	Set-Content -LiteralPath (Join-Path $deliverables 'binaries' 'app-1.0-win-x64.zip') -Value 'zip'
+	Set-Content -LiteralPath (Join-Path $deliverables 'installers' 'app-1.0.msi') -Value 'msi'
+	$collect = Join-Path $actions 'collect-deliverables' 'write-manifest.ps1'
+	$verify = Join-Path $actions 'verify-deliverables' 'verify-manifest.ps1'
+	& $collect -Directory $deliverables -Name 'windows-latest' | Out-Null
+	$manifest = @(Get-Content -LiteralPath (Join-Path $deliverables 'deliverables-windows-latest.json') -Raw | ConvertFrom-Json)
+	if (($manifest | ForEach-Object { "$($_.kind):$($_.filename)" }) -join ',' -ne 'binary:app-1.0-win-x64.zip,installer:app-1.0.msi') { throw 'Deliverables must be marked by kind.' }
+	if (-not (Select-String -LiteralPath (Join-Path $deliverables 'SHA256SUMS-windows-latest.txt') -Pattern 'app-1.0.msi' -Quiet)) { throw 'Checksums file must list deliverables.' }
+	& $verify -Directory $deliverables | Out-Null
+	Set-Content -LiteralPath (Join-Path $deliverables 'installers' 'extra.msi') -Value 'extra'
+	Assert-Throws { & $verify -Directory $deliverables } 'count mismatch'
+	Remove-Item -LiteralPath (Join-Path $deliverables 'installers' 'extra.msi')
+	Set-Content -LiteralPath (Join-Path $deliverables 'installers' 'app-1.0.msi') -Value 'tampered'
+	Assert-Throws { & $verify -Directory $deliverables } 'hash mismatch'
+	Set-Content -LiteralPath (Join-Path $deliverables 'stray.txt') -Value 'stray'
+	Assert-Throws { & $collect -Directory $deliverables -Name 'other' } 'Unexpected deliverable location'
+
+	# Binary archives are named from application, version and runtime.
+	$published = Join-Path $root 'publish'
+	foreach ($path in 'Cli/win-x64', 'Service/portable') {
+		New-Item -ItemType Directory -Path (Join-Path $published $path) -Force | Out-Null
+		Set-Content -LiteralPath (Join-Path $published $path 'file.txt') -Value 'x'
+	}
+	$archives = Join-Path $root 'archives'
+	& (Join-Path $actions 'publish-binaries' 'package-binaries.ps1') -PublishDirectory $published -Version '1.2.3' -OutputDirectory $archives | Out-Null
+	if ((Get-ChildItem -LiteralPath $archives | Sort-Object Name | ForEach-Object Name) -join ',' -ne 'Cli-1.2.3-win-x64.zip,Service-1.2.3.zip') { throw 'Unexpected archive names.' }
+	Assert-Throws { & (Join-Path $actions 'publish-binaries' 'package-binaries.ps1') -PublishDirectory $published -Version 'bad version' -OutputDirectory $archives } 'Invalid version'
+
+	# Project and installer definitions are validated before building.
+	Assert-Throws { & (Join-Path $actions 'publish-binaries' 'publish-projects.ps1') -Projects '[{"name":"../x","project":"a.csproj"}]' -OutputDirectory $root } 'Invalid project name'
+	Assert-Throws { & (Join-Path $actions 'publish-binaries' 'publish-projects.ps1') -Projects '[{"name":"a","project":"a.csproj","runtimes":["win x64"]}]' -OutputDirectory $root } 'Invalid runtime'
+	Assert-Throws { & (Join-Path $actions 'build-wix' 'build-installers.ps1') -Installers '[{"name":"a","project":"a.wixproj","properties":{"bad name":"1"}}]' -Version '1.0' -BuildDirectory $root } 'Invalid MSBuild property'
+}
+finally { Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue }
+Write-Output 'Deliverable tests passed.'

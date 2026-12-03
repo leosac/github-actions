@@ -1,0 +1,17 @@
+name: Verify deliverables
+description: Verify that every release deliverable matches its manifest SHA256 and that no unlisted file is present.
+inputs:
+  directory:
+    description: Deliverables root containing manifests, binaries/ and installers/.
+    required: true
+runs:
+  using: composite
+  steps:
+    - name: Verify deliverables
+      shell: pwsh
+      env:
+        DELIVERABLES_DIRECTORY: ${{ inputs.directory }}
+        DELIVERABLES_ACTION_PATH: ${{ github.action_path }}
+      run: |
+        $ErrorActionPreference = 'Stop'
+        & (Join-Path $env:DELIVERABLES_ACTION_PATH 'verify-manifest.ps1') -Directory $env:DELIVERABLES_DIRECTORY

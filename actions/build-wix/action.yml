@@ -1,0 +1,54 @@
+name: Build WiX installers
+description: Build WiX (v4+ SDK-style) MSI or bundle EXE installers, optionally sign them, and collect them as release deliverables. Requires a Windows runner.
+inputs:
+  installers:
+    description: 'JSON array of {name, project, properties}. Property values may contain {version}.'
+    required: true
+  version:
+    description: Version substituted into {version} property values.
+    required: true
+  output-directory:
+    description: Directory receiving the installers.
+    default: deliverables/installers
+  signing-thumbprint:
+    description: Certificate thumbprint; signing is skipped when empty.
+    default: ''
+  signing-patterns:
+    description: Newline-separated file name wildcards to sign among the installers.
+    default: |
+      *.msi
+      *.exe
+  signing-timestamp-url:
+    description: RFC 3161 timestamp server.
+    default: http://time.certum.pl
+  signing-prepare-command:
+    description: Optional PowerShell command run before signing.
+    default: ''
+runs:
+  using: composite
+  steps:
+    - name: Build installers
+      shell: pwsh
+      env:
+        WIX_INSTALLERS: ${{ inputs.installers }}
+        WIX_VERSION: ${{ inputs.version }}
+        WIX_ACTION_PATH: ${{ github.action_path }}
+      run: |
+        $ErrorActionPreference = 'Stop'
+        & (Join-Path $env:WIX_ACTION_PATH 'build-installers.ps1') -Installers $env:WIX_INSTALLERS -Version $env:WIX_VERSION -BuildDirectory 'artifacts/installers'
+    - name: Sign installers
+      uses: leosac/github-actions/actions/sign-files@main
+      with:
+        directory: artifacts/installers
+        patterns: ${{ inputs.signing-patterns }}
+        thumbprint: ${{ inputs.signing-thumbprint }}
+        timestamp-url: ${{ inputs.signing-timestamp-url }}
+        prepare-command: ${{ inputs.signing-prepare-command }}
+    - name: Collect installers
+      shell: pwsh
+      env:
+        WIX_OUTPUT: ${{ inputs.output-directory }}
+        WIX_ACTION_PATH: ${{ github.action_path }}
+      run: |
+        $ErrorActionPreference = 'Stop'
+        & (Join-Path $env:WIX_ACTION_PATH 'copy-installers.ps1') -BuildDirectory 'artifacts/installers' -OutputDirectory $env:WIX_OUTPUT

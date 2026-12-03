@@ -183,20 +183,31 @@ const attachmentMatch = attachmentSection.match(/^        script: \|\r?\n((?: {1
 assert.ok(attachmentMatch, 'Missing release attachment script');
 const attachRelease = new AsyncFunction('github', 'context', 'core', 'require', 'process', attachmentMatch[1].replace(/^ {10}/gm, ''));
 
-function attachmentFixture({ emptyPackage = false, failUpload = false } = {}) {
+function attachmentFixture({ emptyPackage = false, failUpload = false, deliverables = false, packages = true } = {}) {
   const calls = [];
   const notices = [];
   const files = {
     'promotion-packages/package.nupkg': emptyPackage ? '' : 'package bytes',
+    'promotion-packages/package.snupkg': 'symbols',
+    'promotion-packages/notes.txt': 'not a package',
     'promotion-reports/nested/dependency-audit.stderr.log': '',
-    'promotion-reports/packages.json': 'manifest'
+    'promotion-reports/packages.json': 'manifest',
+    'promotion-deliverables/binaries/app-1.0-win-x64.zip': 'zip bytes',
+    'promotion-deliverables/installers/app-1.0.msi': 'msi bytes',
+    'promotion-deliverables/SHA256SUMS-windows-latest.txt': 'sums',
+    'promotion-deliverables/deliverables-windows-latest.json': '[]'
   };
   const directories = {
-    'promotion-packages': [['package.nupkg', false]],
+    'promotion-packages': [['package.nupkg', false], ['package.snupkg', false], ['notes.txt', false]],
     'promotion-reports': [['nested', true], ['packages.json', false]],
-    'promotion-reports/nested': [['dependency-audit.stderr.log', false]]
+    'promotion-reports/nested': [['dependency-audit.stderr.log', false]],
+    'promotion-deliverables': [['binaries', true], ['installers', true], ['SHA256SUMS-windows-latest.txt', false], ['deliverables-windows-latest.json', false]],
+    'promotion-deliverables/binaries': [['app-1.0-win-x64.zip', false]],
+    'promotion-deliverables/installers': [['app-1.0.msi', false]]
   };
+  const available = directory => directories[directory] && (packages || directory.startsWith('promotion-deliverables') || directory === 'promotion-reports') && (deliverables || !directory.startsWith('promotion-deliverables'));
   const mockFs = {
+    existsSync(directory) { return Boolean(available(directory.replaceAll('\\', '/'))); },
     readdirSync(directory) {
       return directories[directory.replaceAll('\\', '/')].map(([name, isDirectory]) => ({ name, isDirectory: () => isDirectory }));
     },
@@ -222,15 +233,32 @@ test('publishes the release attaching only package assets', async () => {
   await f.run();
   assert.deepEqual(f.calls, [
     ['upload', 'package.nupkg', 'package bytes'],
+    ['upload', 'package.snupkg', 'symbols'],
     ['publish', false],
     ['summary']
   ]);
   assert.equal(f.notices.length, 0);
 });
 
+test('attaches marked deliverables and checksums but never manifests or reports', async () => {
+  const f = attachmentFixture({ deliverables: true });
+  await f.run();
+  assert.deepEqual(f.calls.map(call => call[0] === 'upload' ? call[1] : call[0]), [
+    'package.nupkg', 'package.snupkg', 'app-1.0-win-x64.zip', 'app-1.0.msi', 'SHA256SUMS-windows-latest.txt', 'publish', 'summary'
+  ]);
+});
+
+test('releases without NuGet packages attach only deliverables', async () => {
+  const f = attachmentFixture({ deliverables: true, packages: false });
+  await f.run();
+  assert.deepEqual(f.calls.map(call => call[0] === 'upload' ? call[1] : call[0]), [
+    'app-1.0-win-x64.zip', 'app-1.0.msi', 'SHA256SUMS-windows-latest.txt', 'publish', 'summary'
+  ]);
+});
+
 test('rejects empty package assets instead of publishing the release', async () => {
   const f = attachmentFixture({ emptyPackage: true });
-  await assert.rejects(f.run(), /Cannot attach empty package asset/);
+  await assert.rejects(f.run(), /Cannot attach empty release asset/);
   assert.deepEqual(f.calls, []);
 });
 
