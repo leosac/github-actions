@@ -131,7 +131,7 @@ runs:
           const contributors = (/## New Contributors[\s\S]*?(?=\n\*\*Full Changelog|\n## |$)/.exec(notes.body) || [''])[0].trim();
           const compare = previous ? `\n\n**Full changelog**: https://github.com/${owner}/${repo}/compare/${previous.tag_name}...${tag}` : '';
           const body = [`## What's changed\n\n${changelog}`, downloads && `## Downloads\n\n${downloads}`, table && `## NuGet packages\n\n${table}`, contributors, `${compare}\n\n---\nSource build: https://github.com/${owner}/${repo}/actions/runs/${process.env.BUILD_RUN_ID} · Promotion: https://github.com/${owner}/${repo}/actions/runs/${context.runId} · Commit: ${process.env.BUILD_SHA}\n\nSecurity and integrity reports are available as artifacts of the promotion run.`].filter(Boolean).join('\n\n');
-          const {data: release} = await github.rest.repos.createRelease({owner, repo, tag_name: tag, name: tag, body, draft: true, prerelease: process.env.PRERELEASE === 'true'});
+          const {data: release} = await github.rest.repos.createRelease({owner, repo, tag_name: tag, name: /^v/i.test(tag) ? tag : `v${tag}`, body, draft: true, prerelease: process.env.PRERELEASE === 'true'});
           core.setOutput('id', String(release.id));
     - name: Log in to nuget.org with Trusted Publishing
       if: steps.packages.outputs.any == 'true'
