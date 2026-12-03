@@ -103,7 +103,7 @@ The workflow runs as separate jobs: **build** (your `runner`: restore, build, te
 
 ### Code signing (Certum EV)
 
-Signing is a separate, on-demand run of `.github/workflows/dotnet-sign.yml`, so builds (and tag promotion triggers) are never blocked waiting for it. EV keys are not exportable, so it needs the certificate in the Windows certificate store of a **dedicated Windows runner** labelled `leosac-signing` by default (`signing-runner`; Certum SimplySign or the EV token connected) with Windows SDK `signtool.exe` and PowerShell 7 (`pwsh`). That runner only downloads, signs (`signtool sign /fd SHA256 /t <timestamp-url> /n Leosac <file>`; `signing-subject-name` overrides the name, and `signing-thumbprint` takes priority) and uploads; builds, zips, manifests and releases run elsewhere. Other inputs: `signing-patterns` (default `*.exe`, add for example `Product.*.dll`), `signing-timestamp-url` (default `http://time.certum.pl`), `signing-prepare-command`, `installer-runner` (default `windows-latest`), `projects`, `installers` and `version` (same values as the build).
+Signing is a separate, on-demand run of `.github/workflows/codesign.yml`, so builds (and tag promotion triggers) are never blocked waiting for it. EV keys are not exportable, so it needs the certificate in the Windows certificate store of a **dedicated Windows runner** labelled `leosac-signing` by default (`signing-runner`; Certum SimplySign or the EV token connected) with Windows SDK `signtool.exe` and PowerShell 7 (`pwsh`). That runner only downloads, signs (`signtool sign /fd SHA256 /t <timestamp-url> /n Leosac <file>`; `signing-subject-name` overrides the name, and `signing-thumbprint` takes priority) and uploads; builds, zips, manifests and releases run elsewhere. Other inputs: `signing-patterns` (default `*.exe`, add for example `Product.*.dll`), `signing-timestamp-url` (default `http://time.certum.pl`), `signing-prepare-command`, `installer-runner` (default `windows-latest`), `projects`, `installers` and `version` (same values as the build).
 
 Order of the signing run: (1) sign the published DLLs/EXEs on the signing runner; (2) rebuild the WiX installers on `installer-runner` from the signed binaries; (3) sign the MSI/EXE installers on the signing runner; (4) package signed deliverables as `deliverables-signed-attempt-N`. Unsigned artifacts stay on the build run, signed ones are on the signing run.
 
@@ -123,7 +123,7 @@ permissions:
   actions: read
 jobs:
   sign:
-    uses: leosac/github-actions/.github/workflows/dotnet-sign.yml@main
+    uses: leosac/github-actions/.github/workflows/codesign.yml@main
     with:
       build-run-id: ${{ inputs.build-run-id }}
       projects: '[{"name":"product-cli","project":"Cli/Cli.csproj"}]'   # same JSON as the build

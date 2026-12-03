@@ -43,7 +43,7 @@ on:
         type: boolean
         default: false
       signing-run-id:
-        description: Previously completed signing run (dotnet-sign.yml) for the same commit; its signed deliverables are promoted instead of signing again.
+        description: Previously completed signing run (codesign.yml) for the same commit; its signed deliverables are promoted instead of signing again.
         type: string
         default: ''
       signing-workflow:
@@ -185,7 +185,7 @@ jobs:
   sign:
     needs: verify
     if: inputs.sign && inputs.signing-run-id == '' && needs.verify.outputs.tag != ''
-    uses: leosac/github-actions/.github/workflows/dotnet-sign.yml@main
+    uses: leosac/github-actions/.github/workflows/codesign.yml@main
     with:
       build-run-id: ${{ inputs.build-run-id }}
       build-attempt: ${{ needs.verify.outputs.attempt }}
