@@ -1,5 +1,5 @@
-name: Publish verified NuGet release
-description: Publish checked packages from a caller-owned, environment-protected job using NuGet Trusted Publishing.
+name: Publish verified release
+description: Publish checked NuGet packages, installers, binaries and Docker images and create the GitHub Release from a caller-owned, environment-protected job.
 inputs:
   build-run-id:
     description: Verified original build run ID.
