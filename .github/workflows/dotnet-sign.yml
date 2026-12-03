@@ -114,6 +114,7 @@ jobs:
         uses: actions/upload-artifact@v7.0.2
         with:
           name: staging-signed-binaries-attempt-${{ github.run_attempt }}
+          retention-days: 1
           path: staging/publish
           if-no-files-found: error
 
@@ -145,6 +146,7 @@ jobs:
         uses: actions/upload-artifact@v7.0.2
         with:
           name: staging-installers-rebuilt-attempt-${{ github.run_attempt }}
+          retention-days: 1
           path: artifacts/installers
           if-no-files-found: error
 
@@ -172,6 +174,7 @@ jobs:
         uses: actions/upload-artifact@v7.0.2
         with:
           name: staging-installers-signed-attempt-${{ github.run_attempt }}
+          retention-days: 1
           path: staging/installers
           if-no-files-found: error
 
@@ -202,4 +205,46 @@ jobs:
         with:
           name: deliverables-signed-attempt-${{ github.run_attempt }}
           path: deliverables
+          if-no-files-found: error
+
+  list-direct-files:
+    needs: [prepare, package-deliverables]
+    if: ${{ !cancelled() && needs.package-deliverables.result == 'success' && inputs.installers != '[]' }}
+    runs-on: ubuntu-latest
+    outputs:
+      files: ${{ steps.list.outputs.files }}
+    steps:
+      - name: Download signed installers
+        uses: actions/download-artifact@v8.0.2
+        with:
+          pattern: deliverables-signed-attempt-${{ github.run_attempt }}
+          merge-multiple: true
+          path: direct
+      - name: List NuGet packages and installers
+        id: list
+        shell: pwsh
+        run: |
+          $files = @(Get-ChildItem -LiteralPath 'direct' -Recurse -File -ErrorAction SilentlyContinue | Where-Object { $_.Extension -in '.nupkg', '.msi' } | ForEach-Object { [System.IO.Path]::GetRelativePath('direct', $_.FullName).Replace('\', '/') })
+          "files=$(ConvertTo-Json -InputObject $files -Compress)" | Add-Content -LiteralPath $env:GITHUB_OUTPUT
+
+  upload-direct-files:
+    needs: list-direct-files
+    if: needs.list-direct-files.outputs.files != '[]'
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        file: ${{ fromJSON(needs.list-direct-files.outputs.files) }}
+    steps:
+      - name: Download signed installers
+        uses: actions/download-artifact@v8.0.2
+        with:
+          pattern: deliverables-signed-attempt-${{ github.run_attempt }}
+          merge-multiple: true
+          path: direct
+      - name: Upload ${{ matrix.file }} without zip archive
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          path: direct/${{ matrix.file }}
+          archive: false
           if-no-files-found: error
