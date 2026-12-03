@@ -43,10 +43,6 @@ on:
         description: 'JSON array of WiX installers to build (Windows runner): [{"name","project","properties":{}}]; {version} is substituted in property values.'
         type: string
         default: '[]'
-      docker-images:
-        description: 'JSON array of Docker images {image, dockerfile, context} whose build is validated (never pushed or kept) in a separate job; promotion builds and pushes them.'
-        type: string
-        default: '[]'
       version:
         description: Version used in deliverable names; defaults to the tag without a leading v, or 0.0.0-sha.<commit>.
         type: string
@@ -264,17 +260,6 @@ jobs:
           archive: false
           if-no-files-found: error
 
-  validate-docker:
-    if: inputs.docker-images != '[]'
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v7.0.1
-        with:
-          persist-credentials: false
-      - name: Validate Docker image builds
-        uses: leosac/github-actions/actions/publish-docker@main
-        with:
-          images: ${{ inputs.docker-images }}
 
   publish:
     needs: build

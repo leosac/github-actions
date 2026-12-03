@@ -1,0 +1,26 @@
+name: Docker images
+
+# Validation only: builds the images without pushing or keeping them. Images are built and pushed at promotion
+# by the publish-release action (docker-images input).
+on:
+  workflow_call:
+    inputs:
+      docker-images:
+        description: 'JSON array of {image, dockerfile, context}; paths are relative to the repository root (defaults: Dockerfile and .).'
+        type: string
+        required: true
+
+permissions:
+  contents: read
+
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Validate Docker image builds
+        uses: leosac/github-actions/actions/publish-docker@main
+        with:
+          images: ${{ inputs.docker-images }}
