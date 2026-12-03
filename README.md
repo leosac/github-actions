@@ -81,6 +81,7 @@ All matching packages are archived and published on tags. To run just one test p
 | `projects` | `[]` | JSON array of executables, services or tools to `dotnet publish` and zip: `{"name", "project", "runtimes": ["win-x64"], "self-contained": false, "single-file": false}`. Archives are named `<name>-<version>-<rid>.zip`. |
 | `installers` | `[]` | JSON array of WiX (v4+ SDK-style) projects: `{"name", "project", "properties": {"ProductVersion": "{version}"}}`. Produces the `.msi`/bundle `.exe`; requires a Windows runner. |
 | `version` | Tag without `v`, else `0.0.0-sha.<commit>` | Version used in deliverable names and `{version}` property values. |
+| `apply-version` | `false` | Also pass `version` to the build as `-p:Version`, stamping assemblies and NuGet packages. |
 
 ```yaml
 jobs:
@@ -232,9 +233,9 @@ Only NuGet artifacts are supported initially. Missing packages fail explicitly; 
 
 Docker is independent of the .NET workflow and uses the official Docker actions. Add a job calling `leosac/github-actions/.github/workflows/docker.yml@main` (inputs `dockerfile` and `context`, defaults `Dockerfile` and `.`) to validate on every run that the image builds, in parallel with the `dotnet.yml` job; nothing is pushed or kept. The image is built and pushed **only at promotion**: pass `docker: 'true'` to the `publish-release` action in the caller-owned `publish` job (optional `docker-image`, default the lowercased `owner/repo`; `dockerfile`; `docker-context`). After the approval it checks out the verified commit, builds, and pushes `<version>` (the tag without `v`) to Docker Hub, plus `latest` only when the commit is on the default branch and the release is not a prerelease. Define `DOCKERHUB_USERNAME` and `DOCKERHUB_TOKEN` (an access token limited to the repository) as secrets of the protected `publish` environment and pass them as `env` of the job. The image is rebuilt from the tagged source rather than reused from the build, so pin base images by digest if you need reproducibility. A second image needs a second `publish-release` step or job.
 
-## Weekly builds
+## Weekly and snapshot builds
 
-`.github/workflows/weekly.yml` publishes a moving **`<latest release>-weekly`** channel (for example `1.2.3-weekly`, or `0.0.0-weekly` before any release) of the default branch, without approval: signed MSI installers to FTP and/or a Docker Hub image. Each run overwrites the previous weekly files and tag. It creates no GitHub Release and publishes no NuGet package. Call it from a scheduled workflow:
+`.github/workflows/prerelease.yml` (channel `weekly`, the default) publishes a moving **`<latest release>-weekly`** channel (for example `1.2.3-weekly`, or `0.0.0-weekly` before any release) of the default branch, without approval: signed MSI installers to FTP and/or a Docker Hub image. Each run overwrites the previous weekly files and tag. It creates no GitHub Release and publishes no NuGet package. Call it from a scheduled workflow:
 
 ```yaml
 name: Weekly
@@ -248,7 +249,7 @@ permissions:
   packages: write
 jobs:
   weekly:
-    uses: leosac/github-actions/.github/workflows/weekly.yml@main
+    uses: leosac/github-actions/.github/workflows/prerelease.yml@main
     secrets: inherit
     with:
       solution: Product.sln
@@ -259,6 +260,30 @@ jobs:
 ```
 
 It builds with `dotnet.yml` (including tests), signs with `codesign.yml` on the dedicated signing runner, then FTP and Docker jobs publish with the secrets of a separate **`weekly`** environment (`FTP_HOST`, `FTP_USERNAME`, `FTP_PASSWORD`, optional `FTP_PORT`, `DOCKERHUB_USERNAME`, `DOCKERHUB_TOKEN`). Create that environment without required reviewers, restrict its deployment branches to the default branch, and use credentials limited to the weekly locations (FTP directory, Docker repository). Leave `solution` empty for Docker-only weekly builds. Scheduled workflows run only on the default branch and GitHub disables them after 60 days without repository activity.
+
+### Snapshot builds
+
+Call the same workflow with `channel: snapshot` from a `workflow_dispatch` workflow to publish a manual snapshot of any branch, version `<next patch>-snapshot.<YYYYMMDD>.<run number>` (for example `1.2.1-snapshot.20261203.57`). The version is stamped into the build (`apply-version` of `dotnet.yml`). After signing, jobs running in the protected **`publish`** environment (approval and secrets reused; override with `environment`) publish NuGet packages (`package-path`) to GitHub Packages only (never nuget.org), signed MSIs to a `snapshots` subdirectory of each `ftp-targets` directory, and the Docker image tagged with the snapshot version (never `latest`). No GitHub Release is created.
+
+```yaml
+name: Snapshot
+on: workflow_dispatch
+permissions:
+  contents: read
+  actions: read
+  packages: write
+jobs:
+  snapshot:
+    uses: leosac/github-actions/.github/workflows/prerelease.yml@main
+    secrets: inherit
+    with:
+      channel: snapshot
+      solution: Product.sln
+      package-path: '**/bin/Release/*.nupkg'
+      installers: '[{"name":"product","project":"Installer/Installer.wixproj","properties":{"ProductVersion":"{version}"}}]'
+      ftp-targets: '[{"pattern":"product-*.msi","directory":"/product"}]'
+      docker: true
+```
 
 ## FTP publication of installers
 
