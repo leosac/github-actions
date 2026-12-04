@@ -292,7 +292,7 @@ test('release attachment failures prevent release publication', async () => {
 const prerelease = fs.readFileSync(path.join(workflowsDirectory, 'prerelease.yml'), 'utf8');
 const determineChannelVersion = scriptFor('Determine channel version', prerelease, ['Date']);
 
-function channelFixture({ channel = 'snapshot', tag = 'v1.2.3', status, runNumber = '57', projectVersion = '', versionOverride = '' } = {}) {
+function channelFixture({ channel = 'snapshot', tag = 'v1.2.3', status, runNumber = '57', projectVersion = '', versionOverride = '', appendRunNumber = 'true' } = {}) {
   const outputs = {};
   const notices = [];
   const calls = [];
@@ -309,9 +309,34 @@ function channelFixture({ channel = 'snapshot', tag = 'v1.2.3', status, runNumbe
   }
   return {
     outputs, notices, calls,
-    run: () => determineChannelVersion(github, { repo }, core, require, { env: { CHANNEL: channel, RUN_NUMBER: runNumber, PROJECT_VERSION: projectVersion, VERSION_OVERRIDE: versionOverride } }, FixedDate)
+    run: () => determineChannelVersion(github, { repo }, core, require, { env: { CHANNEL: channel, RUN_NUMBER: runNumber, PROJECT_VERSION: projectVersion, VERSION_OVERRIDE: versionOverride, APPEND_RUN_NUMBER: appendRunNumber } }, FixedDate)
   };
 }
+
+test('daily snapshots omit only the run number and preserve override and automatic patch semantics', async () => {
+  for (const [options, expected] of [
+    [{ versionOverride: '1.28.0' }, '1.28.0-snapshot.20261203'],
+    [{ projectVersion: '1.27.0' }, '1.27.1-snapshot.20261203'],
+    [{ status: 404 }, '0.0.1-snapshot.20261203']
+  ]) {
+    for (const runNumber of ['57', '58', '']) {
+      const f = channelFixture({ ...options, appendRunNumber: 'false', runNumber });
+      await f.run();
+      assert.deepEqual(f.outputs, { value: expected });
+    }
+  }
+});
+
+test('run-number option leaves weekly versions unchanged', async () => {
+  const f = channelFixture({ channel: 'weekly', versionOverride: '1.28.0', appendRunNumber: 'false' });
+  await f.run();
+  assert.deepEqual(f.outputs, { value: '1.28.0-weekly' });
+});
+
+test('run-number option is wired to the version generation step', () => {
+  assert.match(prerelease, /APPEND_RUN_NUMBER: \$\{\{ inputs\.append-run-number \}\}/);
+  assert.match(prerelease, /append-run-number:\r?\n\s+description:[^\r\n]*\r?\n\s+type: boolean\r?\n\s+default: true/);
+});
 
 for (const [channel, expected] of [['snapshot', '0.0.1-snapshot.20261203.57'], ['weekly', '0.0.0-weekly']]) {
   test(`${channel} succeeds without a published release and reports the fallback`, async () => {
@@ -575,6 +600,7 @@ test('installer-only signing proceeds after rebuilding despite skipped binary si
 
 for (const fixture of [
   { name: 'FTPS uploads a temporary file and renames it without exposing credentials', exit: 0 },
+  { name: 'duplicate curl PATH entries select only the first executable', exit: 0, duplicateCurl: true },
   { name: 'plain FTP requires explicit opt-in', exit: 0, plain: 'true' },
   { name: 'FTP transport errors do not report publication success', exit: 18 },
   { name: 'FTP rename errors do not report publication success', exit: 21 },
@@ -588,7 +614,8 @@ for (const fixture of [
       fs.writeFileSync(path.join(root, installer), 'installer bytes');
       const mock = path.join(root, 'mock-curl.ps1');
       fs.writeFileSync(mock, '$configuration = ($input | Out-String).Trim()\n[pscustomobject]@{ arguments = @($args); configuration = $configuration } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $env:CURL_CAPTURE\n$global:LASTEXITCODE = [int]$env:CURL_EXIT\n');
-      const script = `function Get-Command { param($Name, $CommandType, $ErrorAction) [pscustomobject]@{ Source = $env:CURL_MOCK } }\n& $env:FTP_SCRIPT -Directory $env:FTP_TEST_DIR -Targets '[{"pattern":"*.msi","directory":"/snapshots"}]'`;
+      const duplicate = fixture.duplicateCurl ? "[pscustomobject]@{ Source = 'unused-second-curl' }" : '';
+      const script = `function Get-Command { param($Name, $CommandType, $ErrorAction) [pscustomobject]@{ Source = $env:CURL_MOCK }; ${duplicate} }\n& $env:FTP_SCRIPT -Directory $env:FTP_TEST_DIR -Targets '[{"pattern":"*.msi","directory":"/snapshots"}]'`;
       const password = 'test"password\\with\nnewline';
       const capture = path.join(root, 'capture.json');
       const env = {

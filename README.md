@@ -237,6 +237,8 @@ Docker is independent of the .NET workflow and uses the official Docker actions.
 
 The optional `version` input overrides only the numeric `major.minor.patch` prefix, bypassing project metadata and release lookup. Expose it as a string input on the caller's `workflow_dispatch` and pass `version: ${{ inputs.version }}` to the reusable workflow. An override of `1.28.0` produces `1.28.0-snapshot.<YYYYMMDD>.<run number>` for snapshots or `1.28.0-weekly` for weekly builds, without incrementing the override. The channel suffix is always generated automatically. Overrides must omit `v`, prerelease suffixes, build metadata, and leading zeros; the final version must fit Docker's 128-character tag limit. Leave the input empty for automatic versioning.
 
+The boolean `append-run-number` input defaults to `true`. Set it to `false` to generate daily snapshot versions such as `1.28.0-snapshot.<YYYYMMDD>`, without the final run number. Repeated runs on the same UTC day replace the Docker tag and the MSI when the FTP server supports rename-overwrite. GitHub Packages versions are immutable: the existing `--skip-duplicate` behavior retains a previously published daily NuGet package rather than replacing its contents. Weekly versions are unaffected.
+
 Channel preparation checks out the selected branch and uses the root `Directory.Build.props` file's literal `ProductReleaseVersion`, or the root `package.json` file's `version` if that property is absent. If neither is available, it reads the latest published GitHub Release. If no release exists (HTTP 404), it reports a notice and uses `0.0.0` as the base. Malformed project metadata and authentication, permission, or other API failures stop preparation explicitly. Versions must have a numeric `major.minor.patch` base, optionally prefixed with `v` and followed by prerelease or build metadata; MSBuild expressions and multiple `ProductReleaseVersion` definitions are not evaluated. Weekly keeps that base, while snapshot increments its patch and appends the UTC date and run number (for example project version `1.27.0` becomes `1.27.1-snapshot.<YYYYMMDD>.<run number>`). Before any project version or release exists, the versions are `0.0.0-weekly` or `0.0.1-snapshot.<YYYYMMDD>.<run number>`.
 
 `.github/workflows/prerelease.yml` (channel `weekly`, the default) publishes a moving **`<base version>-weekly`** channel (for example `1.2.3-weekly`, or `0.0.0-weekly` when neither project metadata nor a release is available) of the default branch, without approval: signed MSI installers to FTP and/or a Docker Hub image. Each run overwrites the previous weekly files and tag. It creates no GitHub Release and publishes no NuGet package. Call it from a scheduled workflow:
@@ -281,6 +283,10 @@ on:
         required: false
         type: string
         default: ''
+      append-run-number:
+        description: Append the run number (disable to reuse the daily version)
+        type: boolean
+        default: true
 permissions:
   contents: read
   actions: read
@@ -292,6 +298,7 @@ jobs:
     with:
       channel: snapshot
       version: ${{ inputs.version }}
+      append-run-number: ${{ inputs.append-run-number }}
       solution: Product.sln
       package-path: '**/bin/Release/*.nupkg'
       installers: '[{"name":"product","project":"Installer/Installer.wixproj","properties":{"ProductVersion":"{version}"}}]'

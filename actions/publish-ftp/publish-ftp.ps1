@@ -35,7 +35,7 @@ if ($env:FTP_PORT -and (-not [int]::TryParse($env:FTP_PORT, [ref] $port) -or $po
 if ($env:FTP_USERNAME.Contains(':')) { throw 'FTP_USERNAME must not contain a colon.' }
 $tls = $env:FTP_ALLOW_PLAIN -ne 'true'
 $curlName = if ($env:OS -eq 'Windows_NT') { 'curl.exe' } else { 'curl' }
-$curl = (Get-Command $curlName -CommandType Application -ErrorAction Stop).Source
+$curl = (Get-Command $curlName -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source
 
 function ConvertTo-CurlConfigValue([string] $Value) {
 	return $Value.Replace('\', '\\').Replace('"', '\"').Replace("`r", '\r').Replace("`n", '\n').Replace("`t", '\t')

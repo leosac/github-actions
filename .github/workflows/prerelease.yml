@@ -16,6 +16,10 @@ on:
         description: Optional numeric version prefix (e.g. 1.28.0); channel suffixes are added automatically, without incrementing the override. Empty derives it from project metadata or the latest release.
         type: string
         default: ''
+      append-run-number:
+        description: Append the run number to snapshot versions; false reuses the daily version for MSI and Docker publication. Does not affect weekly builds.
+        type: boolean
+        default: true
       environment:
         description: Environment holding the FTP and Docker Hub secrets; defaults to weekly (no reviewers) or publish for snapshots.
         type: string
@@ -134,6 +138,7 @@ jobs:
           RUN_NUMBER: ${{ github.run_number }}
           PROJECT_VERSION: ${{ steps.project-version.outputs.value }}
           VERSION_OVERRIDE: ${{ inputs.version }}
+          APPEND_RUN_NUMBER: ${{ inputs.append-run-number }}
         with:
           script: |
             const channel = process.env.CHANNEL;
@@ -171,9 +176,10 @@ jobs:
                 if (!Number.isSafeInteger(patch)) throw new Error('Snapshot patch version exceeds the safe integer range.');
                 parts[2] = String(patch);
               }
-              if (!/^[1-9][0-9]*$/.test(process.env.RUN_NUMBER || '')) throw new Error('Invalid snapshot run number.');
+              const appendRunNumber = process.env.APPEND_RUN_NUMBER !== 'false';
+              if (appendRunNumber && !/^[1-9][0-9]*$/.test(process.env.RUN_NUMBER || '')) throw new Error('Invalid snapshot run number.');
               const date = new Date().toISOString().slice(0, 10).replace(/-/g, '');
-              version = `${parts.join('.')}-snapshot.${date}.${process.env.RUN_NUMBER}`;
+              version = `${parts.join('.')}-snapshot.${date}${appendRunNumber ? `.${process.env.RUN_NUMBER}` : ''}`;
             }
             if (version.length > 128) throw new Error('Channel version exceeds the 128-character Docker tag limit.');
             core.setOutput('value', version);
