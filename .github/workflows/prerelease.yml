@@ -246,7 +246,7 @@ jobs:
 
   nuget:
     needs: ready
-    if: inputs.channel == 'snapshot' && inputs.package-path != ''
+    if: ${{ !cancelled() && needs.ready.result == 'success' && inputs.channel == 'snapshot' && inputs.package-path != '' }}
     runs-on: ubuntu-latest
     environment: ${{ inputs.environment || 'publish' }}
     permissions:
@@ -278,7 +278,7 @@ jobs:
 
   ftp:
     needs: ready
-    if: inputs.ftp-targets != ''
+    if: ${{ !cancelled() && needs.ready.result == 'success' && inputs.ftp-targets != '' }}
     runs-on: ubuntu-latest
     environment: ${{ inputs.environment || (inputs.channel == 'snapshot' && 'publish' || 'weekly') }}
     env:
@@ -318,7 +318,7 @@ jobs:
 
   docker:
     needs: [prepare, ready]
-    if: inputs.docker
+    if: ${{ !cancelled() && needs.prepare.result == 'success' && needs.ready.result == 'success' && inputs.docker }}
     runs-on: ubuntu-latest
     environment: ${{ inputs.environment || (inputs.channel == 'snapshot' && 'publish' || 'weekly') }}
     steps:

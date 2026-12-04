@@ -535,6 +535,31 @@ test('all channel publishers depend on readiness and use its selected artifact',
   assert.match(prerelease, /if: inputs\.sign && inputs\.solution/);
 });
 
+test('disabling signing skips the complete reusable signing workflow', () => {
+  const section = prerelease.split(/^  sign:\r?\n/m)[1].split(/^  ready:/m)[0];
+  const condition = section.match(/^    if: (.+)$/m)[1].trim();
+  const allowed = new Function('inputs', `return ${condition};`);
+  const inputs = { sign: false, solution: 'Product.sln', projects: '[]', installers: '[{"name":"worker"}]' };
+  assert.equal(allowed(inputs), false);
+  assert.equal(allowed({ ...inputs, sign: true }), true);
+});
+
+for (const job of ['nuget', 'ftp', 'docker']) {
+  test(`${job} can publish after an intentional signing skip but not failed readiness`, () => {
+    const section = prerelease.split(new RegExp(`^  ${job}:\\r?\\n`, 'm'))[1];
+    const condition = section.match(/^    if: \$\{\{ (.+) \}\}/m)[1];
+    assert.match(condition, /!cancelled\(\)/, 'Explicit status check prevents GitHub skip propagation.');
+    const allowed = new Function('cancelled', 'needs', 'inputs', `return ${condition.replace("inputs.ftp-targets", "inputs['ftp-targets']").replace("inputs.package-path", "inputs['package-path']")};`);
+    const inputs = { channel: 'snapshot', 'package-path': '*.nupkg', 'ftp-targets': '[{"directory":"/"}]', docker: true };
+    const needs = { prepare: { result: 'success' }, ready: { result: 'success' }, sign: { result: 'skipped' } };
+    assert.equal(allowed(() => false, needs, inputs), true);
+    assert.equal(allowed(() => true, needs, inputs), false);
+    for (const result of ['failure', 'skipped', 'cancelled']) {
+      assert.equal(allowed(() => false, { ...needs, ready: { result } }, inputs), false);
+    }
+  });
+}
+
 test('installer-only signing proceeds after rebuilding despite skipped binary signing', () => {
   const codesign = fs.readFileSync(path.join(workflowsDirectory, 'codesign.yml'), 'utf8');
   const section = codesign.split(/^  sign-installers:\r?\n/m)[1].split(/^  package-deliverables:/m)[0];
