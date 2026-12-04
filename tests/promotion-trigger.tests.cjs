@@ -2,7 +2,8 @@ const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const os = require('node:os');
-const { spawnSync } = require('node:child_process');
+const net = require('node:net');
+const { spawn, spawnSync } = require('node:child_process');
 const { test } = require('node:test');
 
 const workflowsDirectory = path.join(__dirname, '..', '.github', 'workflows');
@@ -570,4 +571,148 @@ test('installer-only signing proceeds after rebuilding despite skipped binary si
     assert.equal(allowed(() => false, { 'rebuild-installers': { result } }), false);
   }
   assert.equal(allowed(() => true, { 'rebuild-installers': { result: 'success' } }), false);
+});
+
+for (const fixture of [
+  { name: 'FTPS uploads a temporary file and renames it without exposing credentials', exit: 0 },
+  { name: 'plain FTP requires explicit opt-in', exit: 0, plain: 'true' },
+  { name: 'FTP transport errors do not report publication success', exit: 18 },
+  { name: 'FTP rename errors do not report publication success', exit: 21 },
+  { name: 'FTP host URLs are rejected before invoking curl', exit: 0, host: 'ftp://server/path', error: /FTP_HOST must be/ },
+  { name: 'invalid FTP ports fail before invoking curl', exit: 0, port: '65536', error: /FTP_PORT must be/ }
+]) {
+  test(fixture.name, () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ftp-transport-'));
+    try {
+      const installer = 'worker 1.2.3.msi';
+      fs.writeFileSync(path.join(root, installer), 'installer bytes');
+      const mock = path.join(root, 'mock-curl.ps1');
+      fs.writeFileSync(mock, '$configuration = ($input | Out-String).Trim()\n[pscustomobject]@{ arguments = @($args); configuration = $configuration } | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath $env:CURL_CAPTURE\n$global:LASTEXITCODE = [int]$env:CURL_EXIT\n');
+      const script = `function Get-Command { param($Name, $CommandType, $ErrorAction) [pscustomobject]@{ Source = $env:CURL_MOCK } }\n& $env:FTP_SCRIPT -Directory $env:FTP_TEST_DIR -Targets '[{"pattern":"*.msi","directory":"/snapshots"}]'`;
+      const password = 'test"password\\with\nnewline';
+      const capture = path.join(root, 'capture.json');
+      const env = {
+        ...process.env, FTP_HOST: fixture.host || 'ftp.example.test', FTP_USERNAME: 'test-user', FTP_PASSWORD: password,
+        FTP_PORT: fixture.port || '21', FTP_ALLOW_PLAIN: fixture.plain || '', FTP_TEST_DIR: root,
+        FTP_SCRIPT: path.join(__dirname, '..', 'actions', 'publish-ftp', 'publish-ftp.ps1'),
+        CURL_MOCK: mock, CURL_CAPTURE: capture, CURL_EXIT: String(fixture.exit)
+      };
+      const args = ['-NoProfile', '-NonInteractive', '-Command', script];
+      let result = spawnSync('pwsh', args, { encoding: 'utf8', env });
+      if (result.error?.code === 'ENOENT' && process.platform === 'win32') result = spawnSync('powershell.exe', args, { encoding: 'utf8', env });
+      assert.ifError(result.error);
+      if (fixture.error) {
+        assert.notEqual(result.status, 0);
+        assert.match(result.stderr, fixture.error);
+        assert.equal(fs.existsSync(capture), false);
+        return;
+      }
+      const recorded = JSON.parse(fs.readFileSync(capture, 'utf8').replace(/^\uFEFF/, ''));
+      const a = recorded.arguments;
+      assert.equal(a[0], '--disable');
+      assert.deepEqual(a.slice(1, 3), ['--config', '-']);
+      assert.equal(a.includes('--ssl-reqd'), fixture.plain !== 'true');
+      assert.equal(a.includes('--insecure'), false);
+      assert.equal(a[a.indexOf('--url') + 1], 'ftp://ftp.example.test:21/%2fsnapshots/worker%201.2.3.msi.part');
+      assert.equal(a[a.indexOf('--upload-file') + 1], path.join(root, installer));
+      assert.deepEqual(a.filter((value, index) => a[index - 1] === '--quote'), ['-RNFR /snapshots/worker 1.2.3.msi.part', '-RNTO /snapshots/worker 1.2.3.msi']);
+      assert.equal(a.includes('--ftp-create-dirs'), true);
+      assert.equal(a.join(' ').includes(password), false);
+      assert.equal(recorded.configuration, 'user = "test-user:test\\"password\\\\with\\nnewline"');
+      assert.equal(result.stdout.includes(password), false);
+      assert.equal(result.stderr.includes(password), false);
+      if (fixture.exit) {
+        assert.notEqual(result.status, 0);
+        assert.match(result.stderr, new RegExp(`curl exit code ${fixture.exit}`));
+        assert.doesNotMatch(result.stdout, /Uploaded/);
+      } else {
+        assert.equal(result.status, 0, result.stderr);
+        assert.match(result.stdout, /Uploaded worker 1.2.3.msi to \/snapshots\/worker 1.2.3.msi/);
+      }
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+}
+
+test('real curl completes a passive FTP transfer before renaming the temporary installer', { timeout: 40000 }, async () => {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ftp-local-'));
+  const sockets = new Set();
+  const commands = [];
+  const bytes = Buffer.from('complete installer content');
+  const received = [];
+  let dataServer;
+  let completed = false;
+  const server = net.createServer(socket => {
+    sockets.add(socket);
+    socket.on('close', () => sockets.delete(socket));
+    socket.write('220 Local FTP fixture\r\n');
+    let pending = '';
+    socket.on('data', chunk => {
+      pending += chunk.toString();
+      let end;
+      while ((end = pending.indexOf('\r\n')) !== -1) {
+        const line = pending.slice(0, end);
+        pending = pending.slice(end + 2);
+        const [command, ...parts] = line.split(' ');
+        const argument = parts.join(' ');
+        commands.push(command === 'PASS' ? 'PASS' : line);
+        if (command === 'USER') socket.write('331 Password required\r\n');
+        else if (command === 'PASS') socket.write('230 Logged in\r\n');
+        else if (command === 'PWD') socket.write('257 "/"\r\n');
+        else if (command === 'CWD') socket.write('250 Directory changed\r\n');
+        else if (command === 'TYPE') socket.write('200 Binary mode\r\n');
+        else if (command === 'EPSV') {
+          dataServer = net.createServer(data => {
+            sockets.add(data);
+            data.on('data', chunk => received.push(chunk));
+            data.on('end', () => {
+              completed = true;
+              data.end();
+              socket.write('226 Transfer complete\r\n');
+            });
+            data.on('close', () => sockets.delete(data));
+          });
+          dataServer.listen(0, '127.0.0.1', () => socket.write(`229 Entering Extended Passive Mode (|||${dataServer.address().port}|)\r\n`));
+        } else if (command === 'STOR') socket.write('150 Opening data connection\r\n');
+        else if (command === 'RNFR') socket.write(completed ? '350 Ready to rename\r\n' : '550 Transfer incomplete\r\n');
+        else if (command === 'RNTO') socket.write(argument === '/snapshots/worker.msi' ? '250 Renamed\r\n' : '550 Wrong target\r\n');
+        else if (command === 'QUIT') socket.end('221 Goodbye\r\n');
+        else socket.write('200 Command accepted\r\n');
+      }
+    });
+  });
+  try {
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+    fs.writeFileSync(path.join(root, 'worker.msi'), bytes);
+    const env = {
+      ...process.env, FTP_HOST: '127.0.0.1', FTP_PORT: String(server.address().port),
+      FTP_USERNAME: 'fixture', FTP_PASSWORD: 'fixture-password', FTP_ALLOW_PLAIN: 'true',
+      FTP_TEST_DIR: root, FTP_SCRIPT: path.join(__dirname, '..', 'actions', 'publish-ftp', 'publish-ftp.ps1'),
+      NO_PROXY: '127.0.0.1', no_proxy: '127.0.0.1'
+    };
+    const args = ['-NoProfile', '-NonInteractive', '-Command', '& $env:FTP_SCRIPT -Directory $env:FTP_TEST_DIR -Targets \'[{"pattern":"*.msi","directory":"/snapshots"}]\''];
+    const runner = process.platform === 'win32' && spawnSync('pwsh', ['-NoProfile', '-Command', 'exit 0']).error?.code === 'ENOENT' ? 'powershell.exe' : 'pwsh';
+    const result = await new Promise((resolve, reject) => {
+      const child = spawn(runner, args, { env });
+      let stdout = '';
+      let stderr = '';
+      const timer = setTimeout(() => child.kill(), 30000);
+      child.stdout.on('data', chunk => { stdout += chunk; });
+      child.stderr.on('data', chunk => { stderr += chunk; });
+      child.on('error', error => { clearTimeout(timer); reject(error); });
+      child.on('close', status => { clearTimeout(timer); resolve({ status, stdout, stderr }); });
+    });
+    assert.equal(result.status, 0, result.stderr);
+    assert.deepEqual(Buffer.concat(received), bytes);
+    assert.equal(completed, true);
+    assert.deepEqual(commands.filter(line => /^RNF[R]|RNTO/.test(line)), ['RNFR /snapshots/worker.msi.part', 'RNTO /snapshots/worker.msi']);
+    assert.ok(commands.includes('STOR worker.msi.part'));
+    assert.match(result.stdout, /Uploaded worker.msi to \/snapshots\/worker.msi/);
+  } finally {
+    for (const socket of sockets) socket.destroy();
+    if (dataServer) await new Promise(resolve => dataServer.close(resolve));
+    await new Promise(resolve => server.close(resolve));
+    fs.rmSync(root, { recursive: true, force: true });
+  }
 });

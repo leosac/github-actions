@@ -17,6 +17,7 @@ foreach ($entry in $entries) {
 	$matched = @($files | Where-Object { $_.Name -like $entry.pattern })
 	if ($matched.Count -eq 0) { throw "FTP target '$($entry.pattern)' matches no MSI." }
 	foreach ($file in $matched) {
+		if ($file.Name -match '[\r\n]') { throw 'FTP installer filenames must not contain line breaks.' }
 		if (-not $planned.Add("$($entry.directory)/$($file.Name)")) { throw "Duplicate FTP destination for $($file.Name)." }
 		$plan.Add([pscustomobject]@{ File = $file.FullName; Name = $file.Name; Directory = $entry.directory.TrimEnd('/') })
 	}
@@ -28,35 +29,34 @@ foreach ($name in 'FTP_HOST', 'FTP_USERNAME', 'FTP_PASSWORD') {
 	if (-not [Environment]::GetEnvironmentVariable($name)) { throw "Environment variable $name is required for FTP publication." }
 }
 $ftpHost = $env:FTP_HOST
-$port = if ($env:FTP_PORT) { [int] $env:FTP_PORT } else { 21 }
+if ([Uri]::CheckHostName($ftpHost) -eq [UriHostNameType]::Unknown) { throw 'FTP_HOST must be a hostname or IP address, without a scheme or path.' }
+$port = 21
+if ($env:FTP_PORT -and (-not [int]::TryParse($env:FTP_PORT, [ref] $port) -or $port -lt 1 -or $port -gt 65535)) { throw 'FTP_PORT must be between 1 and 65535.' }
+if ($env:FTP_USERNAME.Contains(':')) { throw 'FTP_USERNAME must not contain a colon.' }
 $tls = $env:FTP_ALLOW_PLAIN -ne 'true'
-$credential = [System.Net.NetworkCredential]::new($env:FTP_USERNAME, $env:FTP_PASSWORD)
+$curlName = if ($env:OS -eq 'Windows_NT') { 'curl.exe' } else { 'curl' }
+$curl = (Get-Command $curlName -CommandType Application -ErrorAction Stop).Source
 
-function Invoke-Ftp([string] $Path, [string] $Method, [string] $RenameTo = '', [string] $LocalFile = '') {
-	$request = [System.Net.FtpWebRequest]::Create("ftp://${ftpHost}:$port$Path")
-	$request.Method = $Method
-	$request.Credentials = $credential
-	$request.EnableSsl = $tls
-	$request.UseBinary = $true
-	$request.UsePassive = $true
-	if ($RenameTo) { $request.RenameTo = $RenameTo }
-	if ($LocalFile) {
-		$source = [System.IO.File]::OpenRead($LocalFile)
-		try { $target = $request.GetRequestStream(); try { $source.CopyTo($target) } finally { $target.Dispose() } } finally { $source.Dispose() }
-	}
-	$response = $request.GetResponse()
-	$response.Dispose()
+function ConvertTo-CurlConfigValue([string] $Value) {
+	return $Value.Replace('\', '\\').Replace('"', '\"').Replace("`r", '\r').Replace("`n", '\n').Replace("`t", '\t')
 }
 
+$credentials = ConvertTo-CurlConfigValue "$($env:FTP_USERNAME):$($env:FTP_PASSWORD)"
+$configuration = "user = `"$credentials`""
+$address = if ($ftpHost.Contains(':')) { "[$ftpHost]" } else { $ftpHost }
 foreach ($item in $plan) {
-	$current = ''
-	foreach ($segment in @($item.Directory.Split('/') | Where-Object { $_ })) {
-		$current += "/$segment"
-		try { Invoke-Ftp $current ([System.Net.WebRequestMethods+Ftp]::MakeDirectory) } catch { Write-Verbose "Directory $current not created: $($_.Exception.Message)" }
-	}
 	$final = "$($item.Directory)/$($item.Name)"
-	Invoke-Ftp "$final.part" ([System.Net.WebRequestMethods+Ftp]::UploadFile) -LocalFile $item.File
-	try { Invoke-Ftp $final ([System.Net.WebRequestMethods+Ftp]::DeleteFile) } catch { Write-Verbose "No previous $final." }
-	Invoke-Ftp "$final.part" ([System.Net.WebRequestMethods+Ftp]::Rename) -RenameTo $item.Name
+	$encodedPath = (($final.TrimStart('/') + '.part').Split('/') | ForEach-Object { [Uri]::EscapeDataString($_) }) -join '/'
+	$arguments = @(
+		'--disable', '--config', '-', '--silent', '--show-error', '--fail',
+		'--proto', '=ftp', '--connect-timeout', '30', '--max-time', '1800',
+		'--ftp-pasv', '--ftp-create-dirs',
+		'--upload-file', $item.File,
+		'--url', "ftp://${address}:$port/%2f$encodedPath",
+		'--quote', "-RNFR $final.part", '--quote', "-RNTO $final"
+	)
+	if ($tls) { $arguments += '--ssl-reqd' }
+	$configuration | & $curl @arguments
+	if ($LASTEXITCODE -ne 0) { throw "FTP upload or rename failed for $($item.Name) with curl exit code $LASTEXITCODE. The final installer was not confirmed published." }
 	Write-Output "Uploaded $($item.Name) to $final"
 }
