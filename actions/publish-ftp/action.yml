@@ -7,6 +7,9 @@ inputs:
   targets:
     description: 'JSON array of {pattern, directory}: MSI file name wildcard and absolute remote directory, for example [{"pattern":"product-*.msi","directory":"/releases/product"}].'
     required: true
+  metadata-directory:
+    description: Optional verified release source directory; uploads existing root CHANGELOG.md, CHANGELOG_FR.md and latestversion to each installer destination. Leave empty for snapshots.
+    default: ''
 runs:
   using: composite
   steps:
@@ -15,7 +18,8 @@ runs:
       env:
         FTP_DIRECTORY: ${{ inputs.directory }}
         FTP_TARGETS: ${{ inputs.targets }}
+        FTP_METADATA_DIRECTORY: ${{ inputs.metadata-directory }}
         FTP_ACTION_PATH: ${{ github.action_path }}
       run: |
         $ErrorActionPreference = 'Stop'
-        & (Join-Path $env:FTP_ACTION_PATH 'publish-ftp.ps1') -Directory $env:FTP_DIRECTORY -Targets $env:FTP_TARGETS
+        & (Join-Path $env:FTP_ACTION_PATH 'publish-ftp.ps1') -Directory $env:FTP_DIRECTORY -Targets $env:FTP_TARGETS -MetadataDirectory $env:FTP_METADATA_DIRECTORY

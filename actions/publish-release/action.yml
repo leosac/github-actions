@@ -174,11 +174,19 @@ runs:
           dotnet nuget push $file.FullName --source https://api.nuget.org/v3/index.json --api-key $env:NUGET_API_KEY
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
         }
+    - name: Check out verified release metadata for FTP
+      if: inputs.ftp-targets != ''
+      uses: actions/checkout@v7.0.1
+      with:
+        ref: ${{ inputs.build-sha }}
+        path: ftp-release-source
+        persist-credentials: false
     - name: Publish MSI installers to FTP
       if: inputs.ftp-targets != ''
       uses: leosac/github-actions/actions/publish-ftp@main
       with:
         targets: ${{ inputs.ftp-targets }}
+        metadata-directory: ftp-release-source
     - name: Determine Docker tags
       id: docker
       if: inputs.docker == 'true'

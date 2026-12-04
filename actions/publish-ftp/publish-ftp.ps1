@@ -3,11 +3,12 @@ param(
 	[string] $Directory,
 	[Parameter(Mandatory = $true)]
 	[string] $Targets,
+	[string] $MetadataDirectory = '',
 	[switch] $ListOnly
 )
 
 $ErrorActionPreference = 'Stop'
-$entries = @(ConvertFrom-Json -InputObject $Targets)
+$entries = ConvertFrom-Json -InputObject $Targets
 $plan = [System.Collections.Generic.List[object]]::new()
 $planned = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
 $files = @(Get-ChildItem -LiteralPath $Directory -File -Recurse | Where-Object { $_.Extension -eq '.msi' })
@@ -23,6 +24,18 @@ foreach ($entry in $entries) {
 	}
 }
 if ($plan.Count -eq 0) { throw 'No MSI selected for FTP publication.' }
+if ($MetadataDirectory) {
+	if (-not (Test-Path -LiteralPath $MetadataDirectory -PathType Container)) { throw "Release metadata directory does not exist: $MetadataDirectory" }
+	$directories = @($plan | ForEach-Object { $_.Directory } | Select-Object -Unique)
+	foreach ($name in 'CHANGELOG.md', 'CHANGELOG_FR.md', 'latestversion') {
+		$path = Join-Path $MetadataDirectory $name
+		if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { continue }
+		$file = Get-Item -LiteralPath $path
+		foreach ($destination in $directories) {
+			$plan.Add([pscustomobject]@{ File = $file.FullName; Name = $name; Directory = $destination })
+		}
+	}
+}
 if ($ListOnly) { return $plan }
 
 foreach ($name in 'FTP_HOST', 'FTP_USERNAME', 'FTP_PASSWORD') {

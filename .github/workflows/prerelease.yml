@@ -2,14 +2,14 @@ name: Pre-release channel build
 
 # Builds, signs and publishes a pre-release channel without creating a GitHub Release:
 # - weekly: "<base version>-weekly", unattended (environment without reviewers); MSI to FTP and Docker image.
-# - snapshot: "<next patch>-snapshot.<YYYYMMDD>.<run number>", manual, reusing the protected publish environment; NuGet
+# - snapshot: "<version>-snapshot.<YYYYMMDD>[.<run number>]", manual, reusing the protected publish environment; NuGet
 #   packages to GitHub Packages, MSI to a snapshots subdirectory of each FTP directory, Docker image (never latest).
 # Call with `secrets: inherit`.
 on:
   workflow_call:
     inputs:
       channel:
-        description: weekly (<base version>-weekly) or snapshot (<next patch>-snapshot.<YYYYMMDD>.<run number>).
+        description: weekly (<base version>-weekly) or snapshot (<version>-snapshot.<YYYYMMDD>[.<run number>]); only release-derived snapshot versions increment the patch.
         type: string
         default: weekly
       version:
@@ -171,7 +171,7 @@ jobs:
             let version = `${base}-weekly`;
             if (channel === 'snapshot') {
               const parts = base.split('.');
-              if (!override) {
+              if (!override && !process.env.PROJECT_VERSION) {
                 const patch = Number(parts[2]) + 1;
                 if (!Number.isSafeInteger(patch)) throw new Error('Snapshot patch version exceeds the safe integer range.');
                 parts[2] = String(patch);

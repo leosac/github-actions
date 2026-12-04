@@ -316,7 +316,7 @@ function channelFixture({ channel = 'snapshot', tag = 'v1.2.3', status, runNumbe
 test('daily snapshots omit only the run number and preserve override and automatic patch semantics', async () => {
   for (const [options, expected] of [
     [{ versionOverride: '1.28.0' }, '1.28.0-snapshot.20261203'],
-    [{ projectVersion: '1.27.0' }, '1.27.1-snapshot.20261203'],
+    [{ projectVersion: '1.27.0' }, '1.27.0-snapshot.20261203'],
     [{ status: 404 }, '0.0.1-snapshot.20261203']
   ]) {
     for (const runNumber of ['57', '58', '']) {
@@ -377,7 +377,7 @@ for (const tag of ['', 'release', null, 'v1.2']) {
   });
 }
 
-for (const [channel, expected] of [['snapshot', '1.27.1-snapshot.20261203.57'], ['weekly', '1.27.0-weekly']]) {
+for (const [channel, expected] of [['snapshot', '1.27.0-snapshot.20261203.57'], ['weekly', '1.27.0-weekly']]) {
   test(`${channel} prefers the project version without querying releases`, async () => {
     const f = channelFixture({ channel, projectVersion: '1.27.0', status: 403 });
     await f.run();
@@ -489,9 +489,8 @@ for (const fixture of projectFixtures) {
         if (fixture.expected) {
           const f = channelFixture({ projectVersion: contents.slice('value='.length), status: 403 });
           await f.run();
-          const parts = fixture.expected.replace(/[-+].*$/, '').split('.');
-          parts[2] = String(Number(parts[2]) + 1);
-          assert.deepEqual(f.outputs, { value: `${parts.join('.')}-snapshot.20261203.57` });
+          const base = fixture.expected.replace(/[-+].*$/, '');
+          assert.deepEqual(f.outputs, { value: `${base}-snapshot.20261203.57` });
           assert.deepEqual(f.calls, []);
         }
       }
@@ -742,4 +741,38 @@ test('real curl completes a passive FTP transfer before renaming the temporary i
     await new Promise(resolve => server.close(resolve));
     fs.rmSync(root, { recursive: true, force: true });
   }
+});
+
+for (const names of [[], ['CHANGELOG.md'], ['CHANGELOG_FR.md'], ['latestversion'], ['CHANGELOG.md', 'CHANGELOG_FR.md', 'latestversion']]) {
+  test(`release FTP includes only existing allowlisted metadata: ${names.join(',') || 'none'}`, () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ftp-metadata-'));
+    try {
+      const metadata = path.join(root, 'source');
+      fs.mkdirSync(metadata);
+      fs.writeFileSync(path.join(root, 'worker.msi'), 'installer');
+      for (const name of [...names, 'README.md', 'unrelated.txt']) fs.writeFileSync(path.join(metadata, name), `release ${name}`);
+      const script = `$ErrorActionPreference = 'Stop'\n$plan = @(& $env:FTP_SCRIPT -Directory $env:FTP_TEST_DIR -Targets '[{"pattern":"*.msi","directory":"/a"},{"pattern":"*.msi","directory":"/b"}]' -MetadataDirectory $env:FTP_METADATA_DIR -ListOnly)\nConvertTo-Json -InputObject $plan -Compress`;
+      const env = { ...process.env, FTP_SCRIPT: path.join(__dirname, '..', 'actions', 'publish-ftp', 'publish-ftp.ps1'), FTP_TEST_DIR: root, FTP_METADATA_DIR: metadata };
+      const args = ['-NoProfile', '-NonInteractive', '-Command', script];
+      let result = spawnSync('pwsh', args, { encoding: 'utf8', env });
+      if (result.error?.code === 'ENOENT' && process.platform === 'win32') result = spawnSync('powershell.exe', args, { encoding: 'utf8', env });
+      assert.ifError(result.error);
+      assert.equal(result.status, 0, result.stderr);
+      const plan = JSON.parse(result.stdout.replace(/^\uFEFF/, ''));
+      const expected = ['worker.msi', ...names].flatMap(name => ['/a', '/b'].map(directory => `${directory}/${name}`)).sort();
+      assert.deepEqual(plan.map(item => `${item.Directory}/${item.Name}`).sort(), expected);
+      for (const item of plan.filter(item => item.Name !== 'worker.msi')) assert.equal(item.File, path.join(metadata, item.Name));
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+}
+
+test('FTP metadata is wired only for release promotion from its verified commit', () => {
+  assert.match(publish, /name: Check out verified release metadata for FTP\r?\n\s+if: inputs\.ftp-targets != ''\r?\n\s+uses: actions\/checkout@v7\.0\.1\r?\n\s+with:\r?\n\s+ref: \$\{\{ inputs\.build-sha \}\}\r?\n\s+path: ftp-release-source\r?\n\s+persist-credentials: false/);
+  assert.match(publish, /metadata-directory: ftp-release-source/);
+  assert.doesNotMatch(prerelease, /metadata-directory:/);
+  const action = fs.readFileSync(path.join(__dirname, '..', 'actions', 'publish-ftp', 'action.yml'), 'utf8');
+  assert.match(action, /FTP_METADATA_DIRECTORY: \$\{\{ inputs\.metadata-directory \}\}/);
+  assert.match(action, /-MetadataDirectory \$env:FTP_METADATA_DIRECTORY/);
 });
