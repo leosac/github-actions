@@ -35,6 +35,10 @@ on:
       dotnet-version:
         type: string
         default: '10.0.x'
+      sign:
+        description: Sign configured binaries and installers before publication; false publishes original unsigned build deliverables.
+        type: boolean
+        default: true
       projects:
         description: Same JSON as given to dotnet.yml.
         type: string
@@ -195,7 +199,7 @@ jobs:
 
   sign:
     needs: [prepare, build]
-    if: inputs.solution != '' && (inputs.projects != '[]' || inputs.installers != '[]')
+    if: inputs.sign && inputs.solution != '' && (inputs.projects != '[]' || inputs.installers != '[]')
     uses: leosac/github-actions/.github/workflows/codesign.yml@main
     with:
       build-run-id: ${{ github.run_id }}
@@ -212,8 +216,36 @@ jobs:
       signing-timestamp-url: ${{ inputs.signing-timestamp-url }}
       signing-prepare-command: ${{ inputs.signing-prepare-command }}
 
+  ready:
+    needs: [prepare, build, sign]
+    if: ${{ !cancelled() && needs.prepare.result == 'success' && !contains(needs.*.result, 'failure') && !contains(needs.*.result, 'cancelled') }}
+    runs-on: ubuntu-latest
+    outputs:
+      deliverables: ${{ steps.verify.outputs.deliverables }}
+    steps:
+      - name: Verify publication readiness
+        id: verify
+        uses: actions/github-script@v9.0.0
+        env:
+          BUILD_REQUIRED: ${{ inputs.solution != '' && (inputs.projects != '[]' || inputs.installers != '[]' || inputs.package-path != '') }}
+          SIGN_REQUIRED: ${{ inputs.sign && inputs.solution != '' && (inputs.projects != '[]' || inputs.installers != '[]') }}
+          BUILD_RESULT: ${{ needs.build.result }}
+          SIGN_RESULT: ${{ needs.sign.result }}
+          FTP_TARGETS: ${{ inputs.ftp-targets }}
+          INSTALLERS: ${{ inputs.installers }}
+          RUN_ATTEMPT: ${{ github.run_attempt }}
+        with:
+          script: |
+            const env = process.env;
+            if (env.BUILD_REQUIRED === 'true' && env.BUILD_RESULT !== 'success') throw new Error('The configured build must succeed before publication.');
+            if (env.SIGN_REQUIRED === 'true' && env.SIGN_RESULT !== 'success') throw new Error('Configured signing must succeed before publication. Disable signing explicitly to publish unsigned deliverables.');
+            if (env.FTP_TARGETS && (env.BUILD_REQUIRED !== 'true' || JSON.parse(env.INSTALLERS).length === 0)) throw new Error('FTP publication requires a configured installer build.');
+            const kind = env.SIGN_REQUIRED === 'true' ? 'signed' : 'unsigned';
+            if (env.FTP_TARGETS && kind === 'unsigned') core.notice('Signing is disabled; publishing original unsigned installer deliverables.');
+            core.setOutput('deliverables', `deliverables-${kind}-attempt-${env.RUN_ATTEMPT}`);
+
   nuget:
-    needs: build
+    needs: ready
     if: inputs.channel == 'snapshot' && inputs.package-path != ''
     runs-on: ubuntu-latest
     environment: ${{ inputs.environment || 'publish' }}
@@ -245,7 +277,7 @@ jobs:
           }
 
   ftp:
-    needs: sign
+    needs: ready
     if: inputs.ftp-targets != ''
     runs-on: ubuntu-latest
     environment: ${{ inputs.environment || (inputs.channel == 'snapshot' && 'publish' || 'weekly') }}
@@ -255,10 +287,10 @@ jobs:
       FTP_PASSWORD: ${{ secrets.FTP_PASSWORD }}
       FTP_PORT: ${{ vars.FTP_PORT || secrets.FTP_PORT }}
     steps:
-      - name: Download signed deliverables
+      - name: Download publication deliverables
         uses: actions/download-artifact@v8.0.2
         with:
-          name: deliverables-signed-attempt-${{ github.run_attempt }}
+          name: ${{ needs.ready.outputs.deliverables }}
           path: channel-deliverables
       - name: Verify deliverables
         uses: leosac/github-actions/actions/verify-deliverables@main
@@ -285,7 +317,7 @@ jobs:
           targets: ${{ steps.targets.outputs.value }}
 
   docker:
-    needs: prepare
+    needs: [prepare, ready]
     if: inputs.docker
     runs-on: ubuntu-latest
     environment: ${{ inputs.environment || (inputs.channel == 'snapshot' && 'publish' || 'weekly') }}

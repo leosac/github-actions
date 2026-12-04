@@ -474,3 +474,75 @@ for (const fixture of projectFixtures) {
     }
   });
 }
+
+const verifyPublicationReady = scriptFor('Verify publication readiness', prerelease);
+function readinessFixture(overrides = {}) {
+  const outputs = {};
+  const notices = [];
+  const env = {
+    BUILD_REQUIRED: 'true', SIGN_REQUIRED: 'true', BUILD_RESULT: 'success', SIGN_RESULT: 'success',
+    FTP_TARGETS: '[{"pattern":"*.msi","directory":"/"}]', INSTALLERS: '[{"name":"worker"}]', RUN_ATTEMPT: '2',
+    ...overrides
+  };
+  const core = { setOutput(name, value) { outputs[name] = value; }, notice(message) { notices.push(message); } };
+  return { outputs, notices, run: () => verifyPublicationReady({}, {}, core, require, { env }) };
+}
+
+test('publication selects the signed artifact after successful configured signing', async () => {
+  const f = readinessFixture();
+  await f.run();
+  assert.deepEqual(f.outputs, { deliverables: 'deliverables-signed-attempt-2' });
+  assert.deepEqual(f.notices, []);
+});
+
+test('explicitly disabled signing publishes original unsigned artifacts with a notice', async () => {
+  const f = readinessFixture({ SIGN_REQUIRED: 'false', SIGN_RESULT: 'skipped' });
+  await f.run();
+  assert.deepEqual(f.outputs, { deliverables: 'deliverables-unsigned-attempt-2' });
+  assert.deepEqual(f.notices, ['Signing is disabled; publishing original unsigned installer deliverables.']);
+});
+
+for (const SIGN_RESULT of ['skipped', 'failure', 'cancelled']) {
+  test(`required signing result ${SIGN_RESULT} blocks publication instead of falling back`, async () => {
+    const f = readinessFixture({ SIGN_RESULT });
+    await assert.rejects(f.run(), /Configured signing must succeed/);
+    assert.deepEqual(f.outputs, {});
+  });
+}
+
+test('Docker-only configurations allow intentionally skipped build and signing', async () => {
+  const f = readinessFixture({ BUILD_REQUIRED: 'false', SIGN_REQUIRED: 'false', BUILD_RESULT: 'skipped', SIGN_RESULT: 'skipped', FTP_TARGETS: '', INSTALLERS: '[]' });
+  await f.run();
+  assert.deepEqual(f.outputs, { deliverables: 'deliverables-unsigned-attempt-2' });
+});
+
+test('missing required builds and installer-free FTP configurations fail before approval', async () => {
+  for (const overrides of [{ BUILD_RESULT: 'skipped' }, { INSTALLERS: '[]' }, { BUILD_REQUIRED: 'false' }]) {
+    const f = readinessFixture(overrides);
+    await assert.rejects(f.run(), /configured build must succeed|requires a configured installer build/);
+    assert.deepEqual(f.outputs, {});
+  }
+});
+
+test('all channel publishers depend on readiness and use its selected artifact', () => {
+  assert.match(prerelease, /ready:\r?\n\s+needs: \[prepare, build, sign\]/);
+  assert.match(prerelease, /!contains\(needs\.\*\.result, 'failure'\)/);
+  assert.match(prerelease, /!contains\(needs\.\*\.result, 'cancelled'\)/);
+  assert.match(prerelease, /nuget:\r?\n\s+needs: ready/);
+  assert.match(prerelease, /ftp:\r?\n\s+needs: ready/);
+  assert.match(prerelease, /docker:\r?\n\s+needs: \[prepare, ready\]/);
+  assert.match(prerelease, /name: \$\{\{ needs\.ready\.outputs\.deliverables \}\}/);
+  assert.match(prerelease, /if: inputs\.sign && inputs\.solution/);
+});
+
+test('installer-only signing proceeds after rebuilding despite skipped binary signing', () => {
+  const codesign = fs.readFileSync(path.join(workflowsDirectory, 'codesign.yml'), 'utf8');
+  const section = codesign.split(/^  sign-installers:\r?\n/m)[1].split(/^  package-deliverables:/m)[0];
+  const condition = section.match(/if: \$\{\{ (.+) \}\}/)[1].replace('needs.rebuild-installers', "needs['rebuild-installers']");
+  const allowed = new Function('cancelled', 'needs', `return ${condition};`);
+  assert.equal(allowed(() => false, { 'rebuild-installers': { result: 'success' } }), true);
+  for (const result of ['skipped', 'failure', 'cancelled']) {
+    assert.equal(allowed(() => false, { 'rebuild-installers': { result } }), false);
+  }
+  assert.equal(allowed(() => true, { 'rebuild-installers': { result: 'success' } }), false);
+});

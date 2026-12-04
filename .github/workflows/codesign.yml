@@ -153,6 +153,7 @@ jobs:
 
   sign-installers:
     needs: rebuild-installers
+    if: ${{ !cancelled() && needs.rebuild-installers.result == 'success' }}
     runs-on: ${{ startsWith(inputs.signing-runner, '[') && fromJSON(inputs.signing-runner) || inputs.signing-runner }}
     steps:
       - name: Download rebuilt installers
