@@ -235,7 +235,7 @@ Docker is independent of the .NET workflow and uses the official Docker actions.
 
 ## Weekly and snapshot builds
 
-The optional `version` input overrides the complete channel version verbatim, bypassing project metadata and release lookup. Expose it as a string input on the caller's `workflow_dispatch` and pass `version: ${{ inputs.version }}` to the reusable workflow. For snapshots use, for example, `1.28.0-snapshot.manual.1`; for weekly use `1.28.0-weekly`. Overrides must match the selected channel, be valid prerelease versions without build metadata, and fit Docker's 128-character tag limit. Leave the input empty for automatic versioning; use a unique snapshot version to avoid republishing an existing package.
+The optional `version` input overrides only the numeric `major.minor.patch` prefix, bypassing project metadata and release lookup. Expose it as a string input on the caller's `workflow_dispatch` and pass `version: ${{ inputs.version }}` to the reusable workflow. An override of `1.28.0` produces `1.28.0-snapshot.<YYYYMMDD>.<run number>` for snapshots or `1.28.0-weekly` for weekly builds, without incrementing the override. The channel suffix is always generated automatically. Overrides must omit `v`, prerelease suffixes, build metadata, and leading zeros; the final version must fit Docker's 128-character tag limit. Leave the input empty for automatic versioning.
 
 Channel preparation checks out the selected branch and uses the root `Directory.Build.props` file's literal `ProductReleaseVersion`, or the root `package.json` file's `version` if that property is absent. If neither is available, it reads the latest published GitHub Release. If no release exists (HTTP 404), it reports a notice and uses `0.0.0` as the base. Malformed project metadata and authentication, permission, or other API failures stop preparation explicitly. Versions must have a numeric `major.minor.patch` base, optionally prefixed with `v` and followed by prerelease or build metadata; MSBuild expressions and multiple `ProductReleaseVersion` definitions are not evaluated. Weekly keeps that base, while snapshot increments its patch and appends the UTC date and run number (for example project version `1.27.0` becomes `1.27.1-snapshot.<YYYYMMDD>.<run number>`). Before any project version or release exists, the versions are `0.0.0-weekly` or `0.0.1-snapshot.<YYYYMMDD>.<run number>`.
 
@@ -275,7 +275,7 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Optional full version, e.g. 1.28.0-snapshot.manual.1'
+        description: 'Optional numeric version, e.g. 1.28.0; snapshot suffix is automatic'
         required: false
         type: string
         default: ''

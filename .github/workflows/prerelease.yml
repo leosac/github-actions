@@ -13,7 +13,7 @@ on:
         type: string
         default: weekly
       version:
-        description: Optional exact channel version override (e.g. 1.28.0-snapshot.manual.1); empty derives it from project metadata or the latest release.
+        description: Optional numeric version prefix (e.g. 1.28.0); channel suffixes are added automatically, without incrementing the override. Empty derives it from project metadata or the latest release.
         type: string
         default: ''
       environment:
@@ -135,18 +135,13 @@ jobs:
             const channel = process.env.CHANNEL;
             if (!['snapshot', 'weekly'].includes(channel)) throw new Error(`Unknown channel '${channel}'.`);
             const override = process.env.VERSION_OVERRIDE || '';
-            if (override) {
-              const pattern = new RegExp(`^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)-${channel}(?:\\.[0-9A-Za-z-]+)*$`);
-              const identifiers = override.slice(override.indexOf('-') + 1).split('.');
-              if (override.length > 128 || !pattern.test(override) || identifiers.some(value => /^0[0-9]+$/.test(value))) {
-                throw new Error(`Invalid ${channel} version override '${override}'. Expected major.minor.patch-${channel}[.identifiers], without build metadata, at most 128 characters.`);
-              }
-              core.notice(`Using explicit channel version '${override}'.`);
-              core.setOutput('value', override);
-              return;
+            if (override && !/^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$/.test(override)) {
+              throw new Error(`Invalid ${channel} version override '${override}'. Expected numeric major.minor.patch without a prefix, suffix, or build metadata.`);
             }
-            let base = process.env.PROJECT_VERSION || '';
-            if (base) {
+            let base = override || process.env.PROJECT_VERSION || '';
+            if (override) {
+              core.notice(`Using explicit version prefix '${override}'.`);
+            } else if (base) {
               core.notice(`Using repository project version '${base}' as the channel base version.`);
             } else {
               base = '0.0.0';
@@ -167,13 +162,16 @@ jobs:
             let version = `${base}-weekly`;
             if (channel === 'snapshot') {
               const parts = base.split('.');
-              const patch = Number(parts[2]) + 1;
-              if (!Number.isSafeInteger(patch)) throw new Error('Snapshot patch version exceeds the safe integer range.');
+              if (!override) {
+                const patch = Number(parts[2]) + 1;
+                if (!Number.isSafeInteger(patch)) throw new Error('Snapshot patch version exceeds the safe integer range.');
+                parts[2] = String(patch);
+              }
               if (!/^[1-9][0-9]*$/.test(process.env.RUN_NUMBER || '')) throw new Error('Invalid snapshot run number.');
-              parts[2] = String(patch);
               const date = new Date().toISOString().slice(0, 10).replace(/-/g, '');
               version = `${parts.join('.')}-snapshot.${date}.${process.env.RUN_NUMBER}`;
             }
+            if (version.length > 128) throw new Error('Channel version exceeds the 128-character Docker tag limit.');
             core.setOutput('value', version);
 
   build:

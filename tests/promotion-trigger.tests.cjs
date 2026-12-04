@@ -369,27 +369,42 @@ test('channel preparation rejects unknown channels and invalid snapshot run numb
   }
 });
 
-for (const [channel, versionOverride] of [['snapshot', '1.28.0-snapshot.manual.1'], ['weekly', '1.28.0-weekly']]) {
-  test(`${channel} uses an explicit version verbatim without metadata or release lookup`, async () => {
-    const f = channelFixture({ channel, versionOverride, projectVersion: 'invalid', status: 403, runNumber: 'invalid' });
+for (const [channel, expected] of [['snapshot', '1.28.0-snapshot.20261203.57'], ['weekly', '1.28.0-weekly']]) {
+  test(`${channel} overrides only the numeric prefix and retains the automatic suffix`, async () => {
+    const f = channelFixture({ channel, versionOverride: '1.28.0', projectVersion: 'invalid', status: 403 });
     await f.run();
-    assert.deepEqual(f.outputs, { value: versionOverride });
+    assert.deepEqual(f.outputs, { value: expected });
     assert.deepEqual(f.calls, []);
-    assert.deepEqual(f.notices, [`Using explicit channel version '${versionOverride}'.`]);
+    assert.deepEqual(f.notices, ["Using explicit version prefix '1.28.0'."]);
   });
 }
 
-test('snapshot overrides accept exactly 128 characters', async () => {
-  const versionOverride = `1.28.0-snapshot.${'a'.repeat(112)}`;
-  assert.equal(versionOverride.length, 128);
+test('snapshot prefix overrides accept a final version of exactly 128 characters', async () => {
+  const versionOverride = `${'1'.repeat(103)}.0.0`;
+  const expected = `${versionOverride}-snapshot.20261203.57`;
+  assert.equal(expected.length, 128);
   const f = channelFixture({ versionOverride });
   await f.run();
-  assert.deepEqual(f.outputs, { value: versionOverride });
+  assert.deepEqual(f.outputs, { value: expected });
   assert.deepEqual(f.calls, []);
 });
 
-for (const versionOverride of ['1.28.0', '1.28.0-weekly', 'v1.28.0-snapshot.1', '1.28.0-snapshot.01', '1.28.0-snapshot.1+build', '1.28.0-snapshot..1', '1.28.0-snapshot.1\n', `1.28.0-snapshot.${'a'.repeat(113)}`]) {
-  test(`rejects invalid snapshot override ${JSON.stringify(versionOverride)}`, async () => {
+test('snapshot prefix overrides reject a final version longer than 128 characters', async () => {
+  const f = channelFixture({ versionOverride: `${'1'.repeat(104)}.0.0` });
+  await assert.rejects(f.run(), /128-character Docker tag limit/);
+  assert.deepEqual(f.outputs, {});
+  assert.deepEqual(f.calls, []);
+});
+
+test('snapshot prefix overrides still require a valid run number', async () => {
+  const f = channelFixture({ versionOverride: '1.28.0', runNumber: 'invalid' });
+  await assert.rejects(f.run(), /Invalid snapshot run number/);
+  assert.deepEqual(f.outputs, {});
+  assert.deepEqual(f.calls, []);
+});
+
+for (const versionOverride of ['1.28', '1.28.0-snapshot.manual.1', '1.28.0-weekly', 'v1.28.0', '01.28.0', '1.28.0+build', '1.28.0\n', ' 1.28.0']) {
+  test(`rejects invalid snapshot prefix override ${JSON.stringify(versionOverride)}`, async () => {
     const f = channelFixture({ versionOverride });
     await assert.rejects(f.run(), /Invalid snapshot version override/);
     assert.deepEqual(f.outputs, {});
