@@ -235,7 +235,11 @@ Docker is independent of the .NET workflow and uses the official Docker actions.
 
 ## Weekly and snapshot builds
 
-`.github/workflows/prerelease.yml` (channel `weekly`, the default) publishes a moving **`<latest release>-weekly`** channel (for example `1.2.3-weekly`, or `0.0.0-weekly` before any release) of the default branch, without approval: signed MSI installers to FTP and/or a Docker Hub image. Each run overwrites the previous weekly files and tag. It creates no GitHub Release and publishes no NuGet package. Call it from a scheduled workflow:
+The optional `version` input overrides the complete channel version verbatim, bypassing project metadata and release lookup. Expose it as a string input on the caller's `workflow_dispatch` and pass `version: ${{ inputs.version }}` to the reusable workflow. For snapshots use, for example, `1.28.0-snapshot.manual.1`; for weekly use `1.28.0-weekly`. Overrides must match the selected channel, be valid prerelease versions without build metadata, and fit Docker's 128-character tag limit. Leave the input empty for automatic versioning; use a unique snapshot version to avoid republishing an existing package.
+
+Channel preparation checks out the selected branch and uses the root `Directory.Build.props` file's literal `ProductReleaseVersion`, or the root `package.json` file's `version` if that property is absent. If neither is available, it reads the latest published GitHub Release. If no release exists (HTTP 404), it reports a notice and uses `0.0.0` as the base. Malformed project metadata and authentication, permission, or other API failures stop preparation explicitly. Versions must have a numeric `major.minor.patch` base, optionally prefixed with `v` and followed by prerelease or build metadata; MSBuild expressions and multiple `ProductReleaseVersion` definitions are not evaluated. Weekly keeps that base, while snapshot increments its patch and appends the UTC date and run number (for example project version `1.27.0` becomes `1.27.1-snapshot.<YYYYMMDD>.<run number>`). Before any project version or release exists, the versions are `0.0.0-weekly` or `0.0.1-snapshot.<YYYYMMDD>.<run number>`.
+
+`.github/workflows/prerelease.yml` (channel `weekly`, the default) publishes a moving **`<base version>-weekly`** channel (for example `1.2.3-weekly`, or `0.0.0-weekly` when neither project metadata nor a release is available) of the default branch, without approval: signed MSI installers to FTP and/or a Docker Hub image. Each run overwrites the previous weekly files and tag. It creates no GitHub Release and publishes no NuGet package. Call it from a scheduled workflow:
 
 ```yaml
 name: Weekly
@@ -267,7 +271,14 @@ Call the same workflow with `channel: snapshot` from a `workflow_dispatch` workf
 
 ```yaml
 name: Snapshot
-on: workflow_dispatch
+on:
+  workflow_dispatch:
+    inputs:
+      version:
+        description: 'Optional full version, e.g. 1.28.0-snapshot.manual.1'
+        required: false
+        type: string
+        default: ''
 permissions:
   contents: read
   actions: read
@@ -278,6 +289,7 @@ jobs:
     secrets: inherit
     with:
       channel: snapshot
+      version: ${{ inputs.version }}
       solution: Product.sln
       package-path: '**/bin/Release/*.nupkg'
       installers: '[{"name":"product","project":"Installer/Installer.wixproj","properties":{"ProductVersion":"{version}"}}]'

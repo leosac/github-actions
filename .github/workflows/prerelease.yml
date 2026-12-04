@@ -1,7 +1,7 @@
 name: Pre-release channel build
 
 # Builds, signs and publishes a pre-release channel without creating a GitHub Release:
-# - weekly: "<latest release>-weekly", unattended (environment without reviewers); MSI to FTP and Docker image.
+# - weekly: "<base version>-weekly", unattended (environment without reviewers); MSI to FTP and Docker image.
 # - snapshot: "<next patch>-snapshot.<YYYYMMDD>.<run number>", manual, reusing the protected publish environment; NuGet
 #   packages to GitHub Packages, MSI to a snapshots subdirectory of each FTP directory, Docker image (never latest).
 # Call with `secrets: inherit`.
@@ -9,9 +9,13 @@ on:
   workflow_call:
     inputs:
       channel:
-        description: weekly (<latest release>-weekly) or snapshot (<next patch>-snapshot.<YYYYMMDD>.<run number>).
+        description: weekly (<base version>-weekly) or snapshot (<next patch>-snapshot.<YYYYMMDD>.<run number>).
         type: string
         default: weekly
+      version:
+        description: Optional exact channel version override (e.g. 1.28.0-snapshot.manual.1); empty derives it from project metadata or the latest release.
+        type: string
+        default: ''
       environment:
         description: Environment holding the FTP and Docker Hub secrets; defaults to weekly (no reviewers) or publish for snapshots.
         type: string
@@ -89,26 +93,88 @@ jobs:
     outputs:
       version: ${{ steps.version.outputs.value }}
     steps:
-      - name: Determine channel version
-        id: version
+      - uses: actions/checkout@v7.0.1
+        if: inputs.version == ''
+        with:
+          persist-credentials: false
+      - name: Read project version
+        id: project-version
+        if: inputs.version == ''
         shell: pwsh
-        env:
-          GH_TOKEN: ${{ github.token }}
-          CHANNEL: ${{ inputs.channel }}
-          RUN_NUMBER: ${{ github.run_number }}
         run: |
           $ErrorActionPreference = 'Stop'
-          $base = '0.0.0'
-          $latest = gh api "repos/$env:GITHUB_REPOSITORY/releases/latest" 2>$null | ConvertFrom-Json
-          if ($LASTEXITCODE -eq 0 -and $latest.tag_name) { $base = $latest.tag_name -replace '^v', '' -replace '[-+].*$', '' }
-          if ($env:CHANNEL -eq 'snapshot') {
-            $parts = $base.Split('.')
-            if ($parts.Count -eq 3) { $parts[2] = [string]([int]$parts[2] + 1); $base = $parts -join '.' }
-            $version = "$base-snapshot.$([DateTime]::UtcNow.ToString('yyyyMMdd')).$($env:RUN_NUMBER)"
-          } elseif ($env:CHANNEL -eq 'weekly') { $version = "$base-weekly" }
-          else { throw "Unknown channel '$($env:CHANNEL)'." }
-          if ($version -notmatch '^[0-9A-Za-z][0-9A-Za-z.+-]*$') { throw "Invalid channel version '$version'." }
-          "value=$version" | Add-Content -LiteralPath $env:GITHUB_OUTPUT
+          $version = ''
+          if (Test-Path -LiteralPath 'Directory.Build.props') {
+            $props = [xml](Get-Content -LiteralPath 'Directory.Build.props' -Raw)
+            $nodes = @($props.SelectNodes("/*[local-name()='Project']/*[local-name()='PropertyGroup']/*[local-name()='ProductReleaseVersion']"))
+            if ($nodes.Count -gt 1) { throw 'Directory.Build.props must contain a single literal ProductReleaseVersion.' }
+            if ($nodes.Count -eq 1) {
+              $version = $nodes[0].InnerText.Trim()
+              if (-not $version) { throw 'ProductReleaseVersion in Directory.Build.props is empty.' }
+            }
+          }
+          if (-not $version -and (Test-Path -LiteralPath 'package.json')) {
+            $package = Get-Content -LiteralPath 'package.json' -Raw | ConvertFrom-Json
+            if ($package.version -isnot [string] -or -not $package.version.Trim()) { throw 'package.json must contain a nonempty version string.' }
+            $version = $package.version.Trim()
+          }
+          if ($version) {
+            if ($version -notmatch '^v?[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?(?:\+[0-9A-Za-z.-]+)?$') { throw "Invalid project version '$version'. Expected a literal major.minor.patch version." }
+            "value=$version" | Add-Content -LiteralPath $env:GITHUB_OUTPUT
+          }
+      - name: Determine channel version
+        id: version
+        uses: actions/github-script@v9.0.0
+        env:
+          CHANNEL: ${{ inputs.channel }}
+          RUN_NUMBER: ${{ github.run_number }}
+          PROJECT_VERSION: ${{ steps.project-version.outputs.value }}
+          VERSION_OVERRIDE: ${{ inputs.version }}
+        with:
+          script: |
+            const channel = process.env.CHANNEL;
+            if (!['snapshot', 'weekly'].includes(channel)) throw new Error(`Unknown channel '${channel}'.`);
+            const override = process.env.VERSION_OVERRIDE || '';
+            if (override) {
+              const pattern = new RegExp(`^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)-${channel}(?:\\.[0-9A-Za-z-]+)*$`);
+              const identifiers = override.slice(override.indexOf('-') + 1).split('.');
+              if (override.length > 128 || !pattern.test(override) || identifiers.some(value => /^0[0-9]+$/.test(value))) {
+                throw new Error(`Invalid ${channel} version override '${override}'. Expected major.minor.patch-${channel}[.identifiers], without build metadata, at most 128 characters.`);
+              }
+              core.notice(`Using explicit channel version '${override}'.`);
+              core.setOutput('value', override);
+              return;
+            }
+            let base = process.env.PROJECT_VERSION || '';
+            if (base) {
+              core.notice(`Using repository project version '${base}' as the channel base version.`);
+            } else {
+              base = '0.0.0';
+              let latest;
+              try {
+                latest = (await github.rest.repos.getLatestRelease(context.repo)).data;
+              } catch (error) {
+                if (error.status !== 404) throw error;
+                core.notice('No published release found; using 0.0.0 as the channel base version.');
+              }
+              if (latest) {
+                if (typeof latest.tag_name !== 'string') throw new Error('Latest release has no valid tag name.');
+                base = latest.tag_name;
+              }
+            }
+            base = base.replace(/^v/, '').replace(/[-+].*$/, '');
+            if (!/^\d+\.\d+\.\d+$/.test(base)) throw new Error(`Invalid channel base version '${base}'. Expected major.minor.patch.`);
+            let version = `${base}-weekly`;
+            if (channel === 'snapshot') {
+              const parts = base.split('.');
+              const patch = Number(parts[2]) + 1;
+              if (!Number.isSafeInteger(patch)) throw new Error('Snapshot patch version exceeds the safe integer range.');
+              if (!/^[1-9][0-9]*$/.test(process.env.RUN_NUMBER || '')) throw new Error('Invalid snapshot run number.');
+              parts[2] = String(patch);
+              const date = new Date().toISOString().slice(0, 10).replace(/-/g, '');
+              version = `${parts.join('.')}-snapshot.${date}.${process.env.RUN_NUMBER}`;
+            }
+            core.setOutput('value', version);
 
   build:
     needs: prepare

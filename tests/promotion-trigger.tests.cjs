@@ -1,6 +1,8 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+const os = require('node:os');
+const { spawnSync } = require('node:child_process');
 const { test } = require('node:test');
 
 const workflowsDirectory = path.join(__dirname, '..', '.github', 'workflows');
@@ -8,12 +10,12 @@ const workflow = fs.readFileSync(path.join(workflowsDirectory, 'promote-release.
 const publish = fs.readFileSync(path.join(__dirname, '..', 'actions', 'publish-release', 'action.yml'), 'utf8');
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor;
 
-function scriptFor(name) {
-  const section = workflow.split(/^      - name: /m).find(value => value.startsWith(`${name}\r\n`) || value.startsWith(`${name}\n`));
+function scriptFor(name, source = workflow, globals = []) {
+  const section = source.split(/^      - name: /m).find(value => value.startsWith(`${name}\r\n`) || value.startsWith(`${name}\n`));
   assert.ok(section, `Missing step: ${name}`);
   const script = section.match(/^          script: \|\r?\n((?: {12}[^\r\n]*(?:\r?\n|$)|[ \t]*\r?\n)*)/m);
   assert.ok(script, `Missing script: ${name}`);
-  return new AsyncFunction('github', 'context', 'core', 'require', 'process', script[1].replace(/^ {12}/gm, ''));
+  return new AsyncFunction('github', 'context', 'core', 'require', 'process', ...globals, script[1].replace(/^ {12}/gm, ''));
 }
 
 const verifySource = scriptFor('Verify source build and tag');
@@ -190,7 +192,7 @@ test('docker images are pushed only from the verified commit, latest only from t
   assert.match(publish, /ref: \$\{\{ inputs\.build-sha \}\}\r?\n\s+path: docker-source/);
   assert.match(publish, /\['behind', 'identical'\]\.includes\(comparison\.status\) && process\.env\.PRERELEASE !== 'true'/);
   const weekly = fs.readFileSync(path.join(workflowsDirectory, 'prerelease.yml'), 'utf8');
-  assert.match(weekly, /\$base-weekly/);
+  assert.match(weekly, /\$\{base\}-weekly/);
   assert.match(weekly, /environment: \$\{\{ inputs\.environment \|\| \(inputs\.channel == 'snapshot' && 'publish' \|\| 'weekly'\) \}\}/);
   assert.doesNotMatch(weekly, /latest\b.*docker|:latest/);
 });
@@ -285,3 +287,175 @@ test('release attachment failures prevent release publication', async () => {
   await assert.rejects(f.run(), /upload failed/);
   assert.deepEqual(f.calls, [['upload', 'package.nupkg', 'package bytes']]);
 });
+
+const prerelease = fs.readFileSync(path.join(workflowsDirectory, 'prerelease.yml'), 'utf8');
+const determineChannelVersion = scriptFor('Determine channel version', prerelease, ['Date']);
+
+function channelFixture({ channel = 'snapshot', tag = 'v1.2.3', status, runNumber = '57', projectVersion = '', versionOverride = '' } = {}) {
+  const outputs = {};
+  const notices = [];
+  const calls = [];
+  const repo = { owner: 'leosac', repo: 'worker' };
+  const github = { rest: { repos: { async getLatestRelease(args) {
+    calls.push('release');
+    assert.deepEqual(args, repo);
+    if (status) throw Object.assign(new Error(`Release lookup failed: ${status}`), { status });
+    return { data: { tag_name: tag } };
+  } } } };
+  const core = { setOutput(name, value) { outputs[name] = value; }, notice(message) { notices.push(message); } };
+  class FixedDate extends Date {
+    constructor() { super('2026-12-03T23:59:59Z'); }
+  }
+  return {
+    outputs, notices, calls,
+    run: () => determineChannelVersion(github, { repo }, core, require, { env: { CHANNEL: channel, RUN_NUMBER: runNumber, PROJECT_VERSION: projectVersion, VERSION_OVERRIDE: versionOverride } }, FixedDate)
+  };
+}
+
+for (const [channel, expected] of [['snapshot', '0.0.1-snapshot.20261203.57'], ['weekly', '0.0.0-weekly']]) {
+  test(`${channel} succeeds without a published release and reports the fallback`, async () => {
+    const f = channelFixture({ channel, status: 404 });
+    await f.run();
+    assert.deepEqual(f.outputs, { value: expected });
+    assert.deepEqual(f.notices, ['No published release found; using 0.0.0 as the channel base version.']);
+  });
+}
+
+for (const status of [401, 403, 500]) {
+  test(`channel preparation fails explicitly on release API status ${status}`, async () => {
+    const f = channelFixture({ status });
+    await assert.rejects(f.run(), error => error.status === status);
+    assert.deepEqual(f.outputs, {});
+    assert.deepEqual(f.notices, []);
+  });
+}
+
+test('snapshot increments the release patch and stamps the UTC date and run number', async () => {
+  const f = channelFixture();
+  await f.run();
+  assert.deepEqual(f.outputs, { value: '1.2.4-snapshot.20261203.57' });
+  assert.deepEqual(f.notices, []);
+});
+
+test('weekly preserves the release base version without snapshot stamping', async () => {
+  const f = channelFixture({ channel: 'weekly', tag: '1.2.3+metadata' });
+  await f.run();
+  assert.deepEqual(f.outputs, { value: '1.2.3-weekly' });
+});
+
+for (const tag of ['', 'release', null, 'v1.2']) {
+  test(`channel preparation rejects malformed release tag ${JSON.stringify(tag)}`, async () => {
+    const f = channelFixture({ tag });
+    await assert.rejects(f.run(), /Invalid channel base version|no valid tag name/);
+    assert.deepEqual(f.outputs, {});
+  });
+}
+
+for (const [channel, expected] of [['snapshot', '1.27.1-snapshot.20261203.57'], ['weekly', '1.27.0-weekly']]) {
+  test(`${channel} prefers the project version without querying releases`, async () => {
+    const f = channelFixture({ channel, projectVersion: '1.27.0', status: 403 });
+    await f.run();
+    assert.deepEqual(f.outputs, { value: expected });
+    assert.deepEqual(f.calls, []);
+    assert.deepEqual(f.notices, ["Using repository project version '1.27.0' as the channel base version."]);
+  });
+}
+
+test('channel preparation rejects unknown channels and invalid snapshot run numbers', async () => {
+  for (const options of [{ channel: 'other' }, { runNumber: '0' }, { runNumber: 'bad' }]) {
+    const f = channelFixture(options);
+    await assert.rejects(f.run(), /Unknown channel|Invalid snapshot run number/);
+    assert.deepEqual(f.outputs, {});
+  }
+});
+
+for (const [channel, versionOverride] of [['snapshot', '1.28.0-snapshot.manual.1'], ['weekly', '1.28.0-weekly']]) {
+  test(`${channel} uses an explicit version verbatim without metadata or release lookup`, async () => {
+    const f = channelFixture({ channel, versionOverride, projectVersion: 'invalid', status: 403, runNumber: 'invalid' });
+    await f.run();
+    assert.deepEqual(f.outputs, { value: versionOverride });
+    assert.deepEqual(f.calls, []);
+    assert.deepEqual(f.notices, [`Using explicit channel version '${versionOverride}'.`]);
+  });
+}
+
+test('snapshot overrides accept exactly 128 characters', async () => {
+  const versionOverride = `1.28.0-snapshot.${'a'.repeat(112)}`;
+  assert.equal(versionOverride.length, 128);
+  const f = channelFixture({ versionOverride });
+  await f.run();
+  assert.deepEqual(f.outputs, { value: versionOverride });
+  assert.deepEqual(f.calls, []);
+});
+
+for (const versionOverride of ['1.28.0', '1.28.0-weekly', 'v1.28.0-snapshot.1', '1.28.0-snapshot.01', '1.28.0-snapshot.1+build', '1.28.0-snapshot..1', '1.28.0-snapshot.1\n', `1.28.0-snapshot.${'a'.repeat(113)}`]) {
+  test(`rejects invalid snapshot override ${JSON.stringify(versionOverride)}`, async () => {
+    const f = channelFixture({ versionOverride });
+    await assert.rejects(f.run(), /Invalid snapshot version override/);
+    assert.deepEqual(f.outputs, {});
+    assert.deepEqual(f.calls, []);
+  });
+}
+
+const projectSection = prerelease.split(/^      - name: /m).find(value => value.startsWith('Read project version'));
+assert.ok(projectSection, 'Missing project version reader');
+test('preparation wires project metadata and override inputs and skips metadata for overrides', () => {
+  assert.match(prerelease, /PROJECT_VERSION: \$\{\{ steps\.project-version\.outputs\.value \}\}/);
+  assert.match(prerelease, /VERSION_OVERRIDE: \$\{\{ inputs\.version \}\}/);
+  assert.match(prerelease, /uses: actions\/checkout@v7\.0\.1\r?\n\s+if: inputs\.version == ''/);
+  assert.match(projectSection, /if: inputs\.version == ''/);
+});
+const projectScript = projectSection.match(/^        run: \|\r?\n((?: {10}[^\r\n]*(?:\r?\n|$)|[ \t]*\r?\n)*)/m);
+assert.ok(projectScript, 'Missing project version script');
+const readProjectVersion = projectScript[1].replace(/^ {10}/gm, '');
+
+const projectFixtures = [
+  { name: '.NET version takes precedence over package.json', props: '<Project><PropertyGroup><ProductReleaseVersion>1.27.0</ProductReleaseVersion></PropertyGroup></Project>', package: '{"version":"9.0.0"}', expected: '1.27.0' },
+  { name: 'namespaced .NET version is read and trimmed', props: '<Project xmlns="http://schemas.microsoft.com/developer/msbuild/2003"><PropertyGroup><ProductReleaseVersion> 2.3.4 </ProductReleaseVersion></PropertyGroup></Project>', expected: '2.3.4' },
+  { name: 'JavaScript version is read from package.json', package: '{"version":"3.4.5-beta.1+build"}', expected: '3.4.5-beta.1+build' },
+  { name: 'missing .NET property falls back to package.json', props: '<Project><PropertyGroup><Other>1</Other></PropertyGroup></Project>', package: '{"version":"4.5.6"}', expected: '4.5.6' },
+  { name: 'missing project versions allow release fallback', expected: '' },
+  { name: 'invalid XML fails instead of using package.json', props: '<Project>', package: '{"version":"1.2.3"}', error: /XML|Unexpected end|unclosed/i },
+  { name: 'empty .NET version fails explicitly', props: '<Project><PropertyGroup><ProductReleaseVersion /></PropertyGroup></Project>', error: /ProductReleaseVersion.*empty/ },
+  { name: 'MSBuild expressions are rejected', props: '<Project><PropertyGroup><ProductReleaseVersion>$(OtherVersion)</ProductReleaseVersion></PropertyGroup></Project>', error: /Invalid project version/ },
+  { name: 'ambiguous .NET versions are rejected', props: '<Project><PropertyGroup><ProductReleaseVersion>1.2.3</ProductReleaseVersion><ProductReleaseVersion>2.3.4</ProductReleaseVersion></PropertyGroup></Project>', error: /single literal ProductReleaseVersion/ },
+  { name: 'malformed package.json fails explicitly', package: '{invalid', error: /JSON|Invalid object/i },
+  { name: 'missing JavaScript version fails explicitly', package: '{}', error: /nonempty version string/ },
+  { name: 'numeric JavaScript version fails explicitly', package: '{"version":123}', error: /nonempty version string/ }
+];
+
+for (const fixture of projectFixtures) {
+  test(fixture.name, async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'channel-version-'));
+    try {
+      if (fixture.props !== undefined) fs.writeFileSync(path.join(root, 'Directory.Build.props'), fixture.props);
+      if (fixture.package !== undefined) fs.writeFileSync(path.join(root, 'package.json'), fixture.package);
+      const output = path.join(root, 'output');
+      fs.writeFileSync(output, '');
+      const args = ['-NoProfile', '-NonInteractive', '-Command', readProjectVersion];
+      const options = { cwd: root, encoding: 'utf8', env: { ...process.env, GITHUB_OUTPUT: output } };
+      let result = spawnSync('pwsh', args, options);
+      if (result.error?.code === 'ENOENT' && process.platform === 'win32') result = spawnSync('powershell.exe', args, options);
+      assert.ifError(result.error);
+      const contents = fs.readFileSync(output, 'utf8').replace(/^\uFEFF/, '').trim();
+      if (fixture.error) {
+        assert.notEqual(result.status, 0);
+        assert.match(result.stderr, fixture.error);
+        assert.equal(contents, '');
+      } else {
+        assert.equal(result.status, 0, result.stderr);
+        assert.equal(contents, fixture.expected ? `value=${fixture.expected}` : '');
+        if (fixture.expected) {
+          const f = channelFixture({ projectVersion: contents.slice('value='.length), status: 403 });
+          await f.run();
+          const parts = fixture.expected.replace(/[-+].*$/, '').split('.');
+          parts[2] = String(Number(parts[2]) + 1);
+          assert.deepEqual(f.outputs, { value: `${parts.join('.')}-snapshot.20261203.57` });
+          assert.deepEqual(f.calls, []);
+        }
+      }
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
+}
