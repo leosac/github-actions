@@ -50,6 +50,12 @@ test('package path arrays become newline-separated globs while strings remain su
   assert.equal(run({ ...fixture, packagePath: [] })['package-path'], '');
 });
 
+test('dotnet version arrays become newline-separated versions while strings remain supported', () => {
+  const config = { ...fixture, dotnetVersion: ['8.0.x', '10.0.x'] };
+  assert.equal(run(config)['dotnet-version'], '8.0.x\n10.0.x');
+  assert.equal(run(fixture)['dotnet-version'], '9.0.x');
+});
+
 test('automatic verification survives configuration loading and receives the signing patterns', () => {
   const config = { ...fixture, installers: [{ ...fixture.installers[0], 'signed-files': 'all' }] };
   for (const channel of ['build', 'snapshot', 'release']) {
@@ -75,6 +81,9 @@ test('invalid configuration fails rather than producing partial outputs', () => 
     [fixture, 'weekly', '.github/config.json', /Unknown workflow channel/],
     [fixture, 'build', '../config.json', /relative to the repository/],
     [{}, 'build', 'config.json', /solution is required/],
+    [{ ...fixture, dotnetVersion: [] }, 'build', 'config.json', /dotnetVersion/],
+    [{ ...fixture, dotnetVersion: ['8.0.x', ''] }, 'build', 'config.json', /dotnetVersion/],
+    [{ ...fixture, dotnetVersion: '8.0.x\n10.0.x' }, 'build', 'config.json', /dotnetVersion/],
     [{ solution: 'a', projects: {} }, 'build', 'config.json', /projects must be an array/],
     [{ ...fixture, packagePath: ['valid.nupkg', ''] }, 'build', 'config.json', /packagePath array entries/],
     [{ ...fixture, packagePath: ['bad\npattern'] }, 'build', 'config.json', /packagePath array entries/],

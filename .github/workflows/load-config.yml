@@ -88,9 +88,12 @@ jobs:
               if (installer.properties !== undefined && (!installer.properties || typeof installer.properties !== 'object' || Array.isArray(installer.properties))) throw new Error('Installer properties must be an object.');
               return channel === 'snapshot' ? { ...installer, properties: { ...installer.properties, ...snapshotProperties } } : installer;
             });
+            const configuredDotnetVersion = config.dotnetVersion === undefined ? ['10.0.x'] : config.dotnetVersion;
+            const dotnetVersions = Array.isArray(configuredDotnetVersion) ? configuredDotnetVersion : [configuredDotnetVersion];
+            if (!dotnetVersions.length || dotnetVersions.some(version => typeof version !== 'string' || !version.trim() || /[\r\n]/.test(version))) throw new Error('dotnetVersion must be a nonempty string or array of nonempty single-line strings.');
             const outputs = {
               solution: config.solution,
-              'dotnet-version': string('dotnetVersion', '10.0.x'),
+              'dotnet-version': dotnetVersions.join('\n'),
               'package-path': packagePath,
               projects: JSON.stringify(projects),
               installers: JSON.stringify(resolvedInstallers),

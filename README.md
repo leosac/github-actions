@@ -4,7 +4,7 @@ Reusable CI building blocks for Leosac repositories. No scripts need to be copie
 
 ## Reuse .NET workflow configuration
 
-To share project settings between build, snapshot and promotion callers, optionally store a JSON file in the consuming repository at `.github/workflow-config.json` and load it with `.github/workflows/load-config.yml`. Existing callers can continue passing inputs directly. For example:
+For consistent project settings across build, snapshot and promotion workflows, store a JSON file in the consuming repository at `.github/workflow-config.json` and load it with `.github/workflows/load-config.yml`. Pass the loader outputs to the reusable workflows as shown below; callers may still pass inputs directly when configuration sharing is not needed. For example:
 
 ```json
 {
@@ -38,7 +38,7 @@ jobs:
       installers: ${{ needs.configuration.outputs.installers }}
 ```
 
-The loader checks out the consuming repository at the caller's ref, so ensure the configuration exists there. It exposes `solution`, `dotnet-version`, `package-path`, `projects`, `installers` and newline-separated `signing-patterns`; pass those needed to the corresponding build, prerelease or promotion workflow. `packagePath` accepts either a single glob string or an array of nonempty single-line glob strings; arrays are passed downstream as newline-separated globs. `channel: snapshot` merges the optional `snapshotInstallerProperties` into every installer's `properties`; `build` and `release` leave them unchanged. Only `solution` is required. The defaults are `10.0.x`, empty `packagePath`, empty project and installer arrays, and `*.exe` for signing patterns. `config-path` optionally selects another repository-relative JSON file. Project and installer definitions use the same schema as the build and signing workflows, including optional `signed-files` checks described below. Keep the loader's caller and configuration protected: promotion uses the caller's configuration while rebuilding the verified release commit.
+The loader checks out the consuming repository at the caller's ref, so ensure the configuration exists there. It exposes `solution`, `dotnet-version`, `package-path`, `projects`, `installers` and newline-separated `signing-patterns`; pass those needed to the corresponding build, prerelease or promotion workflow. `dotnetVersion` accepts a single version string or an array of nonempty single-line versions; arrays are passed downstream as newline-separated versions. `packagePath` accepts either a single glob string or an array of nonempty single-line glob strings; arrays are passed downstream as newline-separated globs. `channel: snapshot` merges the optional `snapshotInstallerProperties` into every installer's `properties`; `build` and `release` leave them unchanged. Only `solution` is required. The defaults are `10.0.x`, empty `packagePath`, empty project and installer arrays, and `*.exe` for signing patterns. `config-path` optionally selects another repository-relative JSON file. Project and installer definitions use the same schema as the build and signing workflows, including optional `signed-files` checks described below. Keep the loader's caller and configuration protected: promotion uses the caller's configuration while rebuilding the verified release commit.
 
 ## .NET library workflow
 
@@ -56,14 +56,19 @@ permissions:
   actions: read
   packages: write
 jobs:
+  configuration:
+    uses: leosac/github-actions/.github/workflows/load-config.yml@main
+    with:
+      channel: build
   build:
+    needs: configuration
     uses: leosac/github-actions/.github/workflows/dotnet-library.yml@main
     with:
       runner: windows-latest
-      dotnet-version: '10.0.x'
-      solution: WpfApp.sln
+      dotnet-version: ${{ needs.configuration.outputs.dotnet-version }}
+      solution: ${{ needs.configuration.outputs.solution }}
       test-settings: WpfApp.Tests/WpfApp.Tests.runsettings
-      package-path: WpfApp/bin/Release/*.nupkg
+      package-path: ${{ needs.configuration.outputs.package-path }}
 ```
 
 | Input | Default | Description |
@@ -123,17 +128,20 @@ All matching packages are archived and published on tags. To run just one test p
 
 ```yaml
 jobs:
+  configuration:
+    uses: leosac/github-actions/.github/workflows/load-config.yml@main
+    with:
+      channel: build
   build:
+    needs: configuration
     uses: leosac/github-actions/.github/workflows/dotnet.yml@main
     with:
       runner: windows-latest   # build, tests and WiX (any runner you choose)
-      solution: Product.sln
-      package-path: Library/bin/Release/*.nupkg
-      projects: >-
-        [{"name":"product-cli","project":"Cli/Cli.csproj","runtimes":["win-x64"],"self-contained":true,"single-file":true},
-         {"name":"product-service","project":"Service/Service.csproj"}]
-      installers: >-
-        [{"name":"product","project":"Installer/Installer.wixproj","properties":{"ProductVersion":"{version}"}}]
+      solution: ${{ needs.configuration.outputs.solution }}
+      dotnet-version: ${{ needs.configuration.outputs.dotnet-version }}
+      package-path: ${{ needs.configuration.outputs.package-path }}
+      projects: ${{ needs.configuration.outputs.projects }}
+      installers: ${{ needs.configuration.outputs.installers }}
 ```
 
 Only marked **deliverables** reach a GitHub Release: NuGet packages (`.nupkg`/`.snupkg`), binary zips, installers and a `SHA256SUMS-*.txt` file. Reports, manifests and intermediates stay as workflow artifacts. Each deliverable is recorded with its kind (`binary` or `installer`) and SHA256 in a manifest, which promotion verifies before publishing; the release notes list them in a **Downloads** table. The promotion flow below is unchanged: one approval publishes NuGet packages (only if the build produced any, so `nuget-user` is then optional) and creates the release with all deliverables.
@@ -213,7 +221,12 @@ permissions:
   actions: read
   id-token: write
 jobs:
+  configuration:
+    uses: leosac/github-actions/.github/workflows/load-config.yml@main
+    with:
+      channel: release
   promote:
+    needs: configuration
     if: >-
       github.event_name == 'workflow_dispatch' ||
       (github.event.workflow_run.conclusion == 'success' &&
@@ -223,13 +236,14 @@ jobs:
     with:
       build-run-id: ${{ github.event.workflow_run.id && format('{0}', github.event.workflow_run.id) || inputs.build-run-id }}
       tag: ${{ inputs.tag || '' }}
-      solution: Product.sln
+      solution: ${{ needs.configuration.outputs.solution }}
+      dotnet-version: ${{ needs.configuration.outputs.dotnet-version }}
       runner: ubuntu-latest
       environment: publish
       nuget-user: ${{ vars.NUGET_USER }}
       prepare-only: true
   publish:
-    needs: promote
+    needs: [configuration, promote]
     if: needs.promote.result == 'success' && needs.promote.outputs.tag != ''
     runs-on: ubuntu-latest
     concurrency:
@@ -248,7 +262,7 @@ jobs:
           build-attempt: ${{ needs.promote.outputs.attempt }}
           build-sha: ${{ needs.promote.outputs.sha }}
           tag: ${{ needs.promote.outputs.tag }}
-          dotnet-version: '10.0.x'
+          dotnet-version: ${{ needs.configuration.outputs.dotnet-version }}
           nuget-user: ${{ vars.NUGET_USER }}
           prerelease: 'false'
 ```
@@ -303,13 +317,21 @@ permissions:
   packages: write
   id-token: write
 jobs:
+  configuration:
+    uses: leosac/github-actions/.github/workflows/load-config.yml@main
+    with:
+      channel: build
   weekly:
+    needs: configuration
     uses: leosac/github-actions/.github/workflows/prerelease.yml@main
     secrets: inherit
     with:
-      solution: Product.sln
-      installers: '[{"name":"product","project":"Installer/Installer.wixproj","properties":{"ProductVersion":"{version}"}}]'
-      projects: '[{"name":"product-cli","project":"Cli/Cli.csproj"}]'
+      solution: ${{ needs.configuration.outputs.solution }}
+      dotnet-version: ${{ needs.configuration.outputs.dotnet-version }}
+      package-path: ${{ needs.configuration.outputs.package-path }}
+      projects: ${{ needs.configuration.outputs.projects }}
+      installers: ${{ needs.configuration.outputs.installers }}
+      signing-patterns: ${{ needs.configuration.outputs.signing-patterns }}
       ftp-targets: '[{"pattern":"product-*.msi","directory":"/weekly/product"}]'
       docker: true
 ```
@@ -342,16 +364,24 @@ permissions:
   packages: write
   id-token: write
 jobs:
+  configuration:
+    uses: leosac/github-actions/.github/workflows/load-config.yml@main
+    with:
+      channel: snapshot
   snapshot:
+    needs: configuration
     uses: leosac/github-actions/.github/workflows/prerelease.yml@main
     secrets: inherit
     with:
       channel: snapshot
       version: ${{ inputs.version }}
       append-run-number: ${{ inputs.append-run-number }}
-      solution: Product.sln
-      package-path: '**/bin/Release/*.nupkg'
-      installers: '[{"name":"product","project":"Installer/Installer.wixproj","properties":{"ProductVersion":"{version}"}}]'
+      solution: ${{ needs.configuration.outputs.solution }}
+      dotnet-version: ${{ needs.configuration.outputs.dotnet-version }}
+      package-path: ${{ needs.configuration.outputs.package-path }}
+      projects: ${{ needs.configuration.outputs.projects }}
+      installers: ${{ needs.configuration.outputs.installers }}
+      signing-patterns: ${{ needs.configuration.outputs.signing-patterns }}
       ftp-targets: '[{"pattern":"product-*.msi","directory":"/product"}]'
       docker: true
 ```
