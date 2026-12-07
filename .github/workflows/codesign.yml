@@ -137,6 +137,7 @@ jobs:
           installers: ${{ inputs.installers }}
           version: ${{ needs.prepare.outputs.version }}
           signed-binaries: ${{ needs.sign-binaries.result == 'success' && 'signed-binaries' || '' }}
+          signed-patterns: ${{ inputs.signing-patterns }}
       - name: Upload unsigned rebuilt installers
         uses: actions/upload-artifact@v7.0.2
         with:

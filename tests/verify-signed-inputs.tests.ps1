@@ -27,6 +27,31 @@ try {
 	Assert-Throws { & $verify -BuildDirectory $build -SignedBinaries $signed -RequiredFiles @('worker/win-x64/missing.exe') } 'does not exist'
 	Assert-Throws { & $verify -BuildDirectory $build -SignedBinaries $signed -RequiredFiles @('../outside.exe') } 'escapes'
 	Assert-Throws { & $verify -BuildDirectory $metadata -SignedBinaries $signed -RequiredFiles @('worker/win-x64/worker.exe') } 'Expected one WiX debug database'
+
+	$script:database = Join-Path $build 'test.wixpdb'
+	function dotnet {
+		$target = $args[[array]::IndexOf($args, '--output') + 1]
+		New-Item -ItemType Directory -Path $target -Force | Out-Null
+		Set-Content -LiteralPath (Join-Path $target 'test.msi') -Value 'msi'
+		Copy-Item -LiteralPath $global:testSignedDatabase -Destination (Join-Path $target 'test.wixpdb') -Force
+		$global:LASTEXITCODE = 0
+	}
+	$global:testSignedDatabase = $script:database
+	$builder = Join-Path (Join-Path $PSScriptRoot '..') 'actions\build-wix\build-installers.ps1'
+	$auto = '[{"name":"setup","project":"setup.wixproj","signed-files":"all"}]'
+	$target = Join-Path $root 'output'
+	& $builder -Installers $auto -Version '1.0' -BuildDirectory $target -SignedBinaries $signed -SignedPatterns '*.exe' | Out-Null
+	Assert-Throws { & $builder -Installers $auto -Version '1.0' -BuildDirectory $target -SignedBinaries $signed -SignedPatterns "*.exe`n*.dll" } 'did not embed'
+	Assert-Throws { & $builder -Installers $auto -Version '1.0' -BuildDirectory $target -SignedBinaries $signed -SignedPatterns '*.msi' } 'No files matching'
+	Assert-Throws { & $builder -Installers $auto -Version '1.0' -BuildDirectory $target -SignedBinaries $signed } 'requires signed binaries and signing patterns'
+	Assert-Throws { & $builder -Installers $auto -Version '1.0' -BuildDirectory $target -SignedPatterns '*.exe' } 'requires signed binaries and signing patterns'
+	& $builder -Installers $auto -Version '1.0' -BuildDirectory $target | Out-Null
+	$explicit = '[{"name":"setup","project":"setup.wixproj","signed-files":["worker/win-x64/worker.exe"]}]'
+	& $builder -Installers $explicit -Version '1.0' -BuildDirectory $target -SignedBinaries $signed | Out-Null
+	Assert-Throws { & $builder -Installers '[{"name":"setup","project":"setup.wixproj","signed-files":["worker/win-x64/other.dll"]}]' -Version '1.0' -BuildDirectory $target -SignedBinaries $signed } 'did not embed'
+	Assert-Throws { & $builder -Installers '[{"name":"setup","project":"setup.wixproj","signed-files":"typo"}]' -Version '1.0' -BuildDirectory $target } 'signed-files must be'
+	Remove-Item Function:\dotnet
+	Remove-Variable -Name testSignedDatabase -Scope Global
 }
 finally { Remove-Item -LiteralPath $root -Recurse -Force -ErrorAction SilentlyContinue }
 Write-Output 'Signed installer input verification tests passed.'

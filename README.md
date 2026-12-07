@@ -2,6 +2,41 @@
 
 Reusable CI building blocks for Leosac repositories. No scripts need to be copied into consuming projects.
 
+## Reuse .NET workflow configuration
+
+To share project settings between build, snapshot and promotion callers, optionally store a JSON file in the consuming repository at `.github/workflow-config.json` and load it with `.github/workflows/load-config.yml`. Existing callers can continue passing inputs directly. For example:
+
+```json
+{
+  "solution": "Product.sln",
+  "dotnetVersion": "10.0.x",
+  "packagePath": "src/Library/bin/Release/*.nupkg",
+  "projects": [{"name": "app", "project": "src/App/App.csproj", "runtimes": ["win-x64"]}],
+  "installers": [{"name": "setup", "project": "Setup/Setup.wixproj", "properties": {"Platform": "x64"}, "signed-files": "all"}],
+  "snapshotInstallerProperties": {"OutputName": "Setup-{version}"},
+  "signingPatterns": ["App.exe", "Product.*.dll"]
+}
+```
+
+```yaml
+jobs:
+  configuration:
+    uses: leosac/github-actions/.github/workflows/load-config.yml@main
+    with:
+      channel: build  # build, snapshot, or release
+  build:
+    needs: configuration
+    uses: leosac/github-actions/.github/workflows/dotnet.yml@main
+    with:
+      solution: ${{ needs.configuration.outputs.solution }}
+      dotnet-version: ${{ needs.configuration.outputs.dotnet-version }}
+      package-path: ${{ needs.configuration.outputs.package-path }}
+      projects: ${{ needs.configuration.outputs.projects }}
+      installers: ${{ needs.configuration.outputs.installers }}
+```
+
+The loader checks out the consuming repository at the caller's ref, so ensure the configuration exists there. It exposes `solution`, `dotnet-version`, `package-path`, `projects`, `installers` and newline-separated `signing-patterns`; pass those needed to the corresponding build, prerelease or promotion workflow. `channel: snapshot` merges the optional `snapshotInstallerProperties` into every installer's `properties`; `build` and `release` leave them unchanged. Only `solution` is required. The defaults are `10.0.x`, empty `packagePath`, empty project and installer arrays, and `*.exe` for signing patterns. `config-path` optionally selects another repository-relative JSON file. Project and installer definitions use the same schema as the build and signing workflows, including optional `signed-files` checks described below. Keep the loader's caller and configuration protected: promotion uses the caller's configuration while rebuilding the verified release commit.
+
 ## .NET library workflow
 
 Create `.github/workflows/build.yml` in a consuming repository:
@@ -119,7 +154,7 @@ Create an Entra application and service principal, assign it the **Artifact Sign
 
 Signing remains separate from the build. Order: (1) sign selected published binaries; (2) rebuild WiX installers on `installer-runner` from the signed binaries; (3) sign MSI/EXE installers; (4) package signed deliverables as `deliverables-signed-attempt-N`. Signing jobs use `windows-latest`. `signing-patterns` defaults to `*.exe` and accepts newline-separated filename wildcards such as `Product.*.dll`; a missing configuration or no matching files fails signing. `signing-timestamp-url` overrides the default `http://timestamp.acs.microsoft.com` with another RFC 3161 service. Unsigned artifacts stay on the build run, signed ones on the signing run.
 
-For (2) your WiX project must take the binaries to embed from the `SignedBinariesPath` MSBuild property when set (laid out as `<SignedBinariesPath>/<project name>/<runtime>/...`) instead of rebuilding them. To enforce this, add a `signed-files` array to each installer definition listing required relative paths under `SignedBinariesPath`. During signed rebuilds the action checks the WiX `.wixpdb` bind metadata and fails if any listed file was not used; the WiX project must produce exactly one debug database. Normal unsigned builds ignore `signed-files`. Select these same files with `signing-patterns`, since bind metadata alone does not prove they were selected for signing. Add a caller workflow on the default branch to launch signing manually:
+For (2) your WiX project must take the binaries to embed from the `SignedBinariesPath` MSBuild property when set (laid out as `<SignedBinariesPath>/<project name>/<runtime>/...`) instead of rebuilding them. To verify this automatically, set `"signed-files": "all"` on an installer: during signed rebuilds, every published file selected by `signing-patterns` must be included in that installer. This is appropriate only when the installer embeds all selected files across all projects and runtimes. Otherwise, use a `signed-files` array of required paths relative to `SignedBinariesPath`, and select those files with `signing-patterns`; bind metadata alone does not prove that an explicit path was selected for signing. The action checks WiX `.wixpdb` bind metadata and fails if a required file was not used; the WiX project must produce exactly one debug database. Normal unsigned builds ignore this check. Direct `build-wix` callers using `"all"` on a signed rebuild must pass both `signed-binaries` and the same `signed-patterns` used for signing. Add a caller workflow on the default branch to launch signing manually:
 
 ```yaml
 name: Sign

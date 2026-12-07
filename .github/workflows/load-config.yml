@@ -1,0 +1,92 @@
+name: Load .NET workflow configuration
+
+on:
+  workflow_call:
+    inputs:
+      channel:
+        description: build, snapshot, or release.
+        type: string
+        default: build
+      config-path:
+        description: Repository-relative path to the JSON configuration file.
+        type: string
+        default: .github/workflow-config.json
+    outputs:
+      solution:
+        value: ${{ jobs.load.outputs.solution }}
+      dotnet-version:
+        value: ${{ jobs.load.outputs.dotnet-version }}
+      package-path:
+        value: ${{ jobs.load.outputs.package-path }}
+      projects:
+        value: ${{ jobs.load.outputs.projects }}
+      installers:
+        value: ${{ jobs.load.outputs.installers }}
+      signing-patterns:
+        value: ${{ jobs.load.outputs.signing-patterns }}
+
+permissions:
+  contents: read
+
+jobs:
+  load:
+    runs-on: ubuntu-latest
+    outputs:
+      solution: ${{ steps.config.outputs.solution }}
+      dotnet-version: ${{ steps.config.outputs.dotnet-version }}
+      package-path: ${{ steps.config.outputs.package-path }}
+      projects: ${{ steps.config.outputs.projects }}
+      installers: ${{ steps.config.outputs.installers }}
+      signing-patterns: ${{ steps.config.outputs.signing-patterns }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Load configuration
+        id: config
+        uses: actions/github-script@v9.0.0
+        env:
+          CONFIG_CHANNEL: ${{ inputs.channel }}
+          CONFIG_PATH: ${{ inputs.config-path }}
+        with:
+          script: |
+            const fs = require('fs');
+            const path = require('path');
+            const channel = process.env.CONFIG_CHANNEL;
+            if (!['build', 'snapshot', 'release'].includes(channel)) throw new Error(`Unknown workflow channel: ${channel}`);
+            const configPath = process.env.CONFIG_PATH;
+            if (!configPath || path.isAbsolute(configPath) || configPath.split(/[\\/]/).some(part => part === '..')) throw new Error('Configuration path must be relative to the repository.');
+            const config = JSON.parse(fs.readFileSync(configPath, 'utf8').replace(/^\uFEFF/, ''));
+            if (!config || typeof config !== 'object' || Array.isArray(config)) throw new Error('Configuration must be a JSON object.');
+            if (typeof config.solution !== 'string' || !config.solution.trim() || /[\r\n]/.test(config.solution)) throw new Error('A solution is required.');
+            const string = (name, fallback) => {
+              const value = config[name] === undefined ? fallback : config[name];
+              if (typeof value !== 'string' || /[\r\n]/.test(value)) throw new Error(`${name} must be a single-line string.`);
+              return value;
+            };
+            const array = (name, fallback) => {
+              const value = config[name] === undefined ? fallback : config[name];
+              if (!Array.isArray(value)) throw new Error(`${name} must be an array.`);
+              return value;
+            };
+            const projects = array('projects', []);
+            const installers = array('installers', []);
+            const patterns = array('signingPatterns', ['*.exe']);
+            if (!patterns.length || patterns.some(pattern => typeof pattern !== 'string' || !pattern.trim() || /[\r\n]/.test(pattern))) throw new Error('Signing patterns must be nonempty single-line strings.');
+            const snapshotProperties = config.snapshotInstallerProperties === undefined ? {} : config.snapshotInstallerProperties;
+            if (!snapshotProperties || typeof snapshotProperties !== 'object' || Array.isArray(snapshotProperties)) throw new Error('snapshotInstallerProperties must be an object.');
+            const resolvedInstallers = installers.map(installer => {
+              if (!installer || typeof installer !== 'object' || Array.isArray(installer)) throw new Error('Each installer must be an object.');
+              if (installer['signed-files'] !== undefined && installer['signed-files'] !== 'all' && (!Array.isArray(installer['signed-files']) || !installer['signed-files'].length || installer['signed-files'].some(file => typeof file !== 'string' || !file.trim()))) throw new Error('signed-files must be "all" or a nonempty array of paths.');
+              if (installer.properties !== undefined && (!installer.properties || typeof installer.properties !== 'object' || Array.isArray(installer.properties))) throw new Error('Installer properties must be an object.');
+              return channel === 'snapshot' ? { ...installer, properties: { ...installer.properties, ...snapshotProperties } } : installer;
+            });
+            const outputs = {
+              solution: config.solution,
+              'dotnet-version': string('dotnetVersion', '10.0.x'),
+              'package-path': string('packagePath', ''),
+              projects: JSON.stringify(projects),
+              installers: JSON.stringify(resolvedInstallers),
+              'signing-patterns': patterns.join('\n'),
+            };
+            for (const [name, value] of Object.entries(outputs)) core.setOutput(name, value);
