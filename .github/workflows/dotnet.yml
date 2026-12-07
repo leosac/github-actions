@@ -48,7 +48,7 @@ on:
         type: string
         default: ''
       apply-version:
-        description: Pass the `version` input to the build as -p:Version (stamps assemblies and NuGet packages); requires `version`.
+        description: Pass the `version` input to build and publish as -p:Version (stamps assemblies and NuGet packages); requires `version`.
         type: boolean
         default: false
 
@@ -184,6 +184,7 @@ jobs:
         uses: leosac/github-actions/actions/publish-binaries@main
         with:
           projects: ${{ inputs.projects }}
+          version: ${{ inputs.apply-version && steps.version.outputs.value || '' }}
       - name: Build installers
         if: inputs.installers != '[]'
         uses: leosac/github-actions/actions/build-wix@main

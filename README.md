@@ -81,7 +81,7 @@ All matching packages are archived and published on tags. To run just one test p
 | `projects` | `[]` | JSON array of executables, services or tools to `dotnet publish` and zip: `{"name", "project", "runtimes": ["win-x64"], "self-contained": false, "single-file": false}`. Archives are named `<name>-<version>-<rid>.zip`. |
 | `installers` | `[]` | JSON array of WiX (v4+ SDK-style) projects: `{"name", "project", "properties": {"ProductVersion": "{version}"}}`. Produces the `.msi`/bundle `.exe`; requires a Windows runner. |
 | `version` | Tag without `v`, else `0.0.0-sha.<commit>` | Version used in deliverable names and `{version}` property values. |
-| `apply-version` | `false` | Also pass `version` to the build as `-p:Version`, stamping assemblies and NuGet packages. |
+| `apply-version` | `false` | Also pass `version` to the build and publish as `-p:Version`, stamping assemblies and NuGet packages. |
 
 ```yaml
 jobs:
@@ -119,7 +119,7 @@ Create an Entra application and service principal, assign it the **Artifact Sign
 
 Signing remains separate from the build. Order: (1) sign selected published binaries; (2) rebuild WiX installers on `installer-runner` from the signed binaries; (3) sign MSI/EXE installers; (4) package signed deliverables as `deliverables-signed-attempt-N`. Signing jobs use `windows-latest`. `signing-patterns` defaults to `*.exe` and accepts newline-separated filename wildcards such as `Product.*.dll`; a missing configuration or no matching files fails signing. `signing-timestamp-url` overrides the default `http://timestamp.acs.microsoft.com` with another RFC 3161 service. Unsigned artifacts stay on the build run, signed ones on the signing run.
 
-For (2) your WiX project must take the binaries to embed from the `SignedBinariesPath` MSBuild property when set (laid out as `<SignedBinariesPath>/<project name>/<runtime>/...`) instead of rebuilding them. Add a caller workflow on the default branch to launch signing manually:
+For (2) your WiX project must take the binaries to embed from the `SignedBinariesPath` MSBuild property when set (laid out as `<SignedBinariesPath>/<project name>/<runtime>/...`) instead of rebuilding them. To enforce this, add a `signed-files` array to each installer definition listing required relative paths under `SignedBinariesPath`. During signed rebuilds the action checks the WiX `.wixpdb` bind metadata and fails if any listed file was not used; the WiX project must produce exactly one debug database. Normal unsigned builds ignore `signed-files`. Select these same files with `signing-patterns`, since bind metadata alone does not prove they were selected for signing. Add a caller workflow on the default branch to launch signing manually:
 
 ```yaml
 name: Sign

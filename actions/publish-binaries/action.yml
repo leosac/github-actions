@@ -7,6 +7,9 @@ inputs:
   output-directory:
     description: Staging directory receiving <name>/<runtime> subdirectories.
     default: artifacts/publish
+  version:
+    description: Optional version to stamp into published binaries.
+    default: ''
 runs:
   using: composite
   steps:
@@ -15,7 +18,8 @@ runs:
       env:
         PUBLISH_PROJECTS: ${{ inputs.projects }}
         PUBLISH_OUTPUT: ${{ inputs.output-directory }}
+        PUBLISH_VERSION: ${{ inputs.version }}
         PUBLISH_ACTION_PATH: ${{ github.action_path }}
       run: |
         $ErrorActionPreference = 'Stop'
-        & (Join-Path $env:PUBLISH_ACTION_PATH 'publish-projects.ps1') -Projects $env:PUBLISH_PROJECTS -OutputDirectory $env:PUBLISH_OUTPUT
+        & (Join-Path $env:PUBLISH_ACTION_PATH 'publish-projects.ps1') -Projects $env:PUBLISH_PROJECTS -OutputDirectory $env:PUBLISH_OUTPUT -Version $env:PUBLISH_VERSION

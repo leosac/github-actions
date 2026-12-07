@@ -2,10 +2,12 @@ param(
 	[Parameter(Mandatory = $true)]
 	[string] $Projects,
 	[Parameter(Mandatory = $true)]
-	[string] $OutputDirectory
+	[string] $OutputDirectory,
+	[string] $Version = ''
 )
 
 $ErrorActionPreference = 'Stop'
+if ($Version -and $Version -notmatch '^[0-9A-Za-z][0-9A-Za-z.+-]*$') { throw "Invalid publish version '$Version'." }
 $entries = @(ConvertFrom-Json -InputObject $Projects)
 $names = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
 foreach ($entry in $entries) {
@@ -22,6 +24,7 @@ foreach ($entry in $entries) {
 			$arguments += @('--runtime', $runtime, '--self-contained', ($(if ($entry.'self-contained') { 'true' } else { 'false' })))
 		}
 		if ($entry.'single-file') { $arguments += '-p:PublishSingleFile=true' }
+		if ($Version) { $arguments += "-p:Version=$Version" }
 		dotnet @arguments
 		if ($LASTEXITCODE -ne 0) { throw "dotnet publish failed for $($entry.name) ($runtime) with exit code $LASTEXITCODE." }
 	}

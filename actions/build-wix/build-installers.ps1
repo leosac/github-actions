@@ -28,5 +28,8 @@ foreach ($entry in $entries) {
 	if ($LASTEXITCODE -ne 0) { throw "WiX build failed for $($entry.name) with exit code $LASTEXITCODE." }
 	$outputs = @(Get-ChildItem -LiteralPath $target -File -Recurse | Where-Object { $_.Extension -in '.msi', '.exe' })
 	if ($outputs.Count -eq 0) { throw "WiX build for $($entry.name) produced no .msi or .exe." }
+	if ($SignedBinaries -and $entry.'signed-files') {
+		& (Join-Path $PSScriptRoot 'verify-signed-inputs.ps1') -BuildDirectory $target -SignedBinaries $SignedBinaries -RequiredFiles @($entry.'signed-files')
+	}
 }
 Write-Output "Built $($entries.Count) installer project(s)."

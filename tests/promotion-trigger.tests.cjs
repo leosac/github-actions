@@ -622,6 +622,15 @@ test('Azure signing jobs receive OIDC and the same account configuration', () =>
   assert.match(action, /files: \$\{\{ steps\.files\.outputs\.files \}\}/);
   assert.match(action, /timestamp-rfc3161: \$\{\{ inputs\.timestamp-url \}\}/);
   assert.match(action, /exclude-environment-credential: true/);
+  assert.match(action, /Get-AuthenticodeSignature -LiteralPath \$file/);
+  assert.match(action, /\$signature\.Status -ne 'Valid'/);
+  assert.match(action, /\$signature\.TimeStamperCertificate/);
+});
+
+test('version stamping is passed to published binaries only when enabled', () => {
+  const dotnet = fs.readFileSync(path.join(workflowsDirectory, 'dotnet.yml'), 'utf8');
+  const publishStep = dotnet.split('      - name: Publish binaries')[1].split('      - name: Build installers')[0];
+  assert.match(publishStep, /version: \$\{\{ inputs\.apply-version && steps\.version\.outputs\.value \|\| '' \}\}/);
 });
 
 for (const fixture of [

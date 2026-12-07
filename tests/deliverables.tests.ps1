@@ -58,8 +58,17 @@ try {
 	Assert-Throws { & (Join-Path $actions 'package-deliverables' 'package-binaries.ps1') -PublishDirectory $published -Version 'bad version' -OutputDirectory $archives } 'Invalid version'
 
 	# Project and installer definitions are validated before building.
-	Assert-Throws { & (Join-Path $actions 'publish-binaries' 'publish-projects.ps1') -Projects '[{"name":"../x","project":"a.csproj"}]' -OutputDirectory $root } 'Invalid project name'
-	Assert-Throws { & (Join-Path $actions 'publish-binaries' 'publish-projects.ps1') -Projects '[{"name":"a","project":"a.csproj","runtimes":["win x64"]}]' -OutputDirectory $root } 'Invalid runtime'
+	$publish = Join-Path $actions 'publish-binaries' 'publish-projects.ps1'
+	Assert-Throws { & $publish -Projects '[{"name":"../x","project":"a.csproj"}]' -OutputDirectory $root } 'Invalid project name'
+	Assert-Throws { & $publish -Projects '[{"name":"a","project":"a.csproj","runtimes":["win x64"]}]' -OutputDirectory $root } 'Invalid runtime'
+	Assert-Throws { & $publish -Projects '[]' -OutputDirectory $root -Version 'bad version' } 'Invalid publish version'
+	function dotnet { $global:publishArguments = @($args); $global:LASTEXITCODE = 0 }
+	& $publish -Projects '[{"name":"a","project":"a.csproj","runtimes":["win-x64"]}]' -OutputDirectory $root -Version '1.2.3-snapshot.1' | Out-Null
+	if ($global:publishArguments -notcontains '-p:Version=1.2.3-snapshot.1') { throw 'Published binaries must receive the requested version.' }
+	& $publish -Projects '[{"name":"a","project":"a.csproj"}]' -OutputDirectory $root | Out-Null
+	if (@($global:publishArguments | Where-Object { $_ -like '-p:Version=*' }).Count -ne 0) { throw 'Publish must preserve project versions when no override is given.' }
+	Remove-Item Function:\dotnet
+	Remove-Variable -Name publishArguments -Scope Global
 	Assert-Throws { & (Join-Path $actions 'build-wix' 'build-installers.ps1') -Installers '[{"name":"a","project":"a.wixproj","properties":{"bad name":"1"}}]' -Version '1.0' -BuildDirectory $root } 'Invalid MSBuild property'
 
 	# FTP targets map MSI names to remote directories and are validated before any connection.

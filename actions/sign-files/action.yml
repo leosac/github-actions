@@ -75,3 +75,14 @@ runs:
         timestamp-digest: SHA256
         exclude-environment-credential: true
         exclude-azure-cli-credential: false
+    - name: Verify signatures
+      shell: pwsh
+      env:
+        SIGN_FILES: ${{ steps.files.outputs.files }}
+      run: |
+        $ErrorActionPreference = 'Stop'
+        foreach ($file in $env:SIGN_FILES -split '\r?\n') {
+          $signature = Get-AuthenticodeSignature -LiteralPath $file
+          if ($signature.Status -ne 'Valid') { throw "Signature verification failed for '$file': $($signature.StatusMessage)" }
+          if (-not $signature.TimeStamperCertificate) { throw "Signature is not timestamped: $file" }
+        }

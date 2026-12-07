@@ -2,7 +2,7 @@ name: Build WiX installers
 description: Build WiX (v4+ SDK-style) MSI or bundle EXE installers into a staging directory. Requires a Windows runner; signing and release marking are separate steps.
 inputs:
   installers:
-    description: 'JSON array of {name, project, properties}. Property values may contain {version}.'
+    description: 'JSON array of {name, project, properties, signed-files}. Property values may contain {version}; signed-files lists required paths relative to signed-binaries.'
     required: true
   version:
     description: Version substituted into {version} property values.
