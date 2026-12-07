@@ -24,18 +24,38 @@ foreach ($entry in $entries) {
 		}
 	}
 	$target = Join-Path $BuildDirectory $entry.name
-	$arguments = @('build', $entry.project, '--configuration', 'Release', '--output', $target)
-	if ($SignedBinaries) { $arguments += "-p:SignedBinariesPath=$([System.IO.Path]::GetFullPath($SignedBinaries))" }
+	$properties = @('-p:Configuration=Release')
+	if ($SignedBinaries) { $properties += "-p:SignedBinariesPath=$([System.IO.Path]::GetFullPath($SignedBinaries))" }
 	if ($entry.properties) {
 		foreach ($property in $entry.properties.PSObject.Properties) {
 			if ($property.Name -notmatch '^[A-Za-z_][A-Za-z0-9_]*$') { throw "Invalid MSBuild property name '$($property.Name)' for installer '$($entry.name)'." }
-			$arguments += "-p:$($property.Name)=$(([string] $property.Value).Replace('{version}', $Version))"
+			$properties += "-p:$($property.Name)=$(([string] $property.Value).Replace('{version}', $Version))"
 		}
 	}
-	dotnet @arguments
-	if ($LASTEXITCODE -ne 0) { throw "WiX build failed for $($entry.name) with exit code $LASTEXITCODE." }
-	$outputs = @(Get-ChildItem -LiteralPath $target -File -Recurse | Where-Object { $_.Extension -in '.msi', '.exe' })
-	if ($outputs.Count -eq 0) { throw "WiX build for $($entry.name) produced no .msi or .exe." }
+	$temp = Join-Path ([System.IO.Path]::GetTempPath()) ("wix-build-" + [guid]::NewGuid().ToString('N'))
+	if (Test-Path -LiteralPath $temp) { throw "Temporary build directory already exists: '$temp'." }
+	New-Item -ItemType Directory -Path $temp | Out-Null
+	try {
+		$properties += "-p:OutputPath=$temp"
+		dotnet build $entry.project @properties
+		if ($LASTEXITCODE -ne 0) { throw "WiX build failed for $($entry.name) with exit code $LASTEXITCODE." }
+		$result = dotnet msbuild $entry.project @properties '-getTargetResult:GetTargetPath' '-verbosity:quiet'
+		if ($LASTEXITCODE -ne 0) { throw "Could not determine WiX outputs for $($entry.name); exit code $LASTEXITCODE." }
+		$paths = @(($result | ConvertFrom-Json).TargetResults.GetTargetPath.Items | ForEach-Object { $_.Identity })
+		if ($paths.Count -eq 0) { throw "WiX build for $($entry.name) produced no installer target paths." }
+		$prefix = [System.IO.Path]::GetFullPath($temp).TrimEnd([System.IO.Path]::DirectorySeparatorChar, [System.IO.Path]::AltDirectorySeparatorChar) + [System.IO.Path]::DirectorySeparatorChar
+		foreach ($path in $paths) {
+			$fullPath = [System.IO.Path]::GetFullPath($path)
+			if (-not $fullPath.StartsWith($prefix, [System.StringComparison]::OrdinalIgnoreCase) -or [System.IO.Path]::GetExtension($fullPath) -notin '.msi', '.exe') { throw "Invalid installer output path '$fullPath'." }
+			if (-not (Test-Path -LiteralPath $fullPath -PathType Leaf)) { throw "WiX installer output is missing: '$fullPath'." }
+			$destination = Join-Path $target $fullPath.Substring($prefix.Length)
+			New-Item -ItemType Directory -Path (Split-Path $destination -Parent) -Force | Out-Null
+			Copy-Item -LiteralPath $fullPath -Destination $destination
+			$database = [System.IO.Path]::ChangeExtension($fullPath, '.wixpdb')
+			if (Test-Path -LiteralPath $database -PathType Leaf) { Copy-Item -LiteralPath $database -Destination ([System.IO.Path]::ChangeExtension($destination, '.wixpdb')) }
+		}
+	}
+	finally { Remove-Item -LiteralPath $temp -Recurse -Force }
 	if ($automatic -and ($SignedBinaries -or $SignedPatterns)) {
 		if (-not $SignedBinaries -or -not $SignedPatterns) { throw "Installer '$($entry.name)' requires signed binaries and signing patterns for automatic verification." }
 		$root = [System.IO.Path]::GetFullPath($SignedBinaries).TrimEnd([System.IO.Path]::DirectorySeparatorChar, [System.IO.Path]::AltDirectorySeparatorChar)

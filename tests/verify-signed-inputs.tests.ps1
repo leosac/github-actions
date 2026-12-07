@@ -42,10 +42,16 @@ try {
 
 	$script:database = Join-Path $build 'test.wixpdb'
 	function dotnet {
-		$target = $args[[array]::IndexOf($args, '--output') + 1]
-		New-Item -ItemType Directory -Path $target -Force | Out-Null
-		Set-Content -LiteralPath (Join-Path $target 'test.msi') -Value 'msi'
-		Copy-Item -LiteralPath $global:testSignedDatabase -Destination (Join-Path $target 'test.wixpdb') -Force
+		$target = @($args | Where-Object { $_ -like '-p:OutputPath=*' })[0].Substring(14)
+		$filename = if ($args[1] -eq 'bundle.wixproj') { 'test.exe' } else { 'test.msi' }
+		$installer = Join-Path $target $filename
+		if ($args[0] -eq 'build') {
+			Set-Content -LiteralPath $installer -Value 'installer'
+			Set-Content -LiteralPath (Join-Path $target 'worker.exe') -Value 'application'
+			Copy-Item -LiteralPath $global:testSignedDatabase -Destination (Join-Path $target 'test.wixpdb') -Force
+		} else {
+			@{ TargetResults = @{ GetTargetPath = @{ Items = @(@{ Identity = $installer }) } } } | ConvertTo-Json -Depth 10
+		}
 		$global:LASTEXITCODE = 0
 	}
 	$global:testSignedDatabase = $script:database
@@ -53,6 +59,12 @@ try {
 	$auto = '[{"name":"setup","project":"setup.wixproj","signed-files":"all"}]'
 	$target = Join-Path $root 'output'
 	& $builder -Installers $auto -Version '1.0' -BuildDirectory $target -SignedBinaries $signed -SignedPatterns '*.exe' | Out-Null
+	if (Test-Path -LiteralPath (Join-Path $target 'setup\worker.exe')) { throw 'Application executable was staged as an installer.' }
+	if (-not (Test-Path -LiteralPath (Join-Path $target 'setup\test.msi'))) { throw 'Installer was not staged.' }
+	$bundle = '[{"name":"bundle","project":"bundle.wixproj","signed-files":"all"}]'
+	& $builder -Installers $bundle -Version '1.0' -BuildDirectory $target -SignedBinaries $signed -SignedPatterns '*.exe' | Out-Null
+	if (-not (Test-Path -LiteralPath (Join-Path $target 'bundle\test.exe'))) { throw 'Bundle executable was not staged.' }
+	if (Test-Path -LiteralPath (Join-Path $target 'bundle\worker.exe')) { throw 'Application executable was staged as a bundle.' }
 	Assert-Throws { & $builder -Installers $auto -Version '1.0' -BuildDirectory $target -SignedBinaries $signed -SignedPatterns "*.exe`n*.dll" } 'did not embed'
 	Assert-Throws { & $builder -Installers $auto -Version '1.0' -BuildDirectory $target -SignedBinaries $signed -SignedPatterns '*.msi' } 'No files matching'
 	Assert-Throws { & $builder -Installers $auto -Version '1.0' -BuildDirectory $target -SignedBinaries $signed } 'requires signed binaries and signing patterns'
