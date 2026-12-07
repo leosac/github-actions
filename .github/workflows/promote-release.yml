@@ -39,7 +39,7 @@ on:
         type: boolean
         default: false
       sign:
-        description: Sign the deliverables before publication, unless signing-run-id already provides a completed signing run. Requires the signing-* inputs and the dedicated signing runner.
+        description: Sign deliverables with Azure Artifact Signing, unless signing-run-id already provides a completed signing run.
         type: boolean
         default: false
       signing-run-id:
@@ -62,24 +62,12 @@ on:
       installer-runner:
         type: string
         default: windows-latest
-      signing-runner:
-        type: string
-        default: leosac-signing
-      signing-subject-name:
-        type: string
-        default: Leosac
-      signing-thumbprint:
-        type: string
-        default: ''
       signing-patterns:
         type: string
         default: '*.exe'
       signing-timestamp-url:
         type: string
-        default: http://time.certum.pl
-      signing-prepare-command:
-        type: string
-        default: ''
+        default: http://timestamp.acs.microsoft.com
       prepare-only:
         description: Required acknowledgement that publication is performed by a caller-owned job.
         type: boolean
@@ -186,6 +174,10 @@ jobs:
     needs: verify
     if: inputs.sign && inputs.signing-run-id == '' && needs.verify.outputs.tag != ''
     uses: leosac/github-actions/.github/workflows/codesign.yml@main
+    permissions:
+      contents: read
+      actions: read
+      id-token: write
     with:
       build-run-id: ${{ inputs.build-run-id }}
       build-attempt: ${{ needs.verify.outputs.attempt }}
@@ -194,12 +186,8 @@ jobs:
       version: ${{ inputs.version }}
       dotnet-version: ${{ inputs.dotnet-version }}
       installer-runner: ${{ inputs.installer-runner }}
-      signing-runner: ${{ inputs.signing-runner }}
-      signing-subject-name: ${{ inputs.signing-subject-name }}
-      signing-thumbprint: ${{ inputs.signing-thumbprint }}
       signing-patterns: ${{ inputs.signing-patterns }}
       signing-timestamp-url: ${{ inputs.signing-timestamp-url }}
-      signing-prepare-command: ${{ inputs.signing-prepare-command }}
 
   security:
     needs: [verify, sign]

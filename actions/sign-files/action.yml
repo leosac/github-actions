@@ -1,5 +1,5 @@
 name: Sign files
-description: Optionally Authenticode-sign files with signtool using a certificate thumbprint (for example a Certum EV certificate exposed by SimplySign or a token on a self-hosted Windows runner). Does nothing when no thumbprint is given.
+description: Authenticode-sign selected files with Azure Artifact Signing using an OIDC Azure login.
 inputs:
   directory:
     description: Directory searched recursively for files to sign.
@@ -7,31 +7,71 @@ inputs:
   patterns:
     description: Newline-separated file name wildcards to sign (for example *.exe or MyCompany.*.dll).
     default: '*.exe'
-  thumbprint:
-    description: SHA-1 thumbprint of the signing certificate in the Windows certificate store. Takes priority over subject-name.
-    default: ''
-  subject-name:
-    description: Subject name of the signing certificate (signtool /n), used when no thumbprint is given. Signing is skipped when both are empty.
-    default: Leosac
+  client-id:
+    description: Azure application client ID.
+    required: true
+  tenant-id:
+    description: Azure tenant ID.
+    required: true
+  subscription-id:
+    description: Azure subscription ID.
+    required: true
+  endpoint:
+    description: Regional Azure Artifact Signing endpoint.
+    required: true
+  signing-account-name:
+    description: Azure Artifact Signing account name.
+    required: true
+  certificate-profile-name:
+    description: Azure Artifact Signing certificate profile name.
+    required: true
   timestamp-url:
-    description: Timestamp server (signtool /t).
-    default: http://time.certum.pl
-  prepare-command:
-    description: Optional PowerShell command run once before signing (for example to open the certificate session).
-    default: ''
+    description: RFC 3161 timestamp server URL.
+    default: http://timestamp.acs.microsoft.com
 runs:
   using: composite
   steps:
-    - name: Sign files
+    - name: Select files and validate configuration
+      id: files
       shell: pwsh
       env:
         SIGN_DIRECTORY: ${{ inputs.directory }}
         SIGN_PATTERNS: ${{ inputs.patterns }}
-        SIGN_THUMBPRINT: ${{ inputs.thumbprint }}
-        SIGN_SUBJECT_NAME: ${{ inputs.subject-name }}
-        SIGN_TIMESTAMP_URL: ${{ inputs.timestamp-url }}
-        SIGN_PREPARE_COMMAND: ${{ inputs.prepare-command }}
         SIGN_ACTION_PATH: ${{ github.action_path }}
+        AZURE_CLIENT_ID: ${{ inputs.client-id }}
+        AZURE_TENANT_ID: ${{ inputs.tenant-id }}
+        AZURE_SUBSCRIPTION_ID: ${{ inputs.subscription-id }}
+        SIGN_ENDPOINT: ${{ inputs.endpoint }}
+        SIGN_ACCOUNT: ${{ inputs.signing-account-name }}
+        SIGN_PROFILE: ${{ inputs.certificate-profile-name }}
+        SIGN_TIMESTAMP_URL: ${{ inputs.timestamp-url }}
       run: |
         $ErrorActionPreference = 'Stop'
-        & (Join-Path $env:SIGN_ACTION_PATH 'sign-files.ps1') -Directory $env:SIGN_DIRECTORY -Patterns $env:SIGN_PATTERNS -Thumbprint $env:SIGN_THUMBPRINT -SubjectName $env:SIGN_SUBJECT_NAME -TimestampUrl $env:SIGN_TIMESTAMP_URL -PrepareCommand $env:SIGN_PREPARE_COMMAND
+        foreach ($name in 'AZURE_CLIENT_ID', 'AZURE_TENANT_ID', 'AZURE_SUBSCRIPTION_ID', 'SIGN_ENDPOINT', 'SIGN_ACCOUNT', 'SIGN_PROFILE', 'SIGN_TIMESTAMP_URL') {
+          if ([string]::IsNullOrWhiteSpace([Environment]::GetEnvironmentVariable($name))) { throw "Missing required signing configuration: $name." }
+        }
+        if ($env:SIGN_ENDPOINT -notmatch '^https://[^/]+/?$') { throw 'Artifact Signing endpoint must be an HTTPS regional endpoint.' }
+        if ($env:SIGN_TIMESTAMP_URL -notmatch '^https?://') { throw 'Timestamp URL must be an HTTP(S) URL.' }
+        $files = @(& (Join-Path $env:SIGN_ACTION_PATH 'sign-files.ps1') -Directory $env:SIGN_DIRECTORY -Patterns $env:SIGN_PATTERNS)
+        $delimiter = [guid]::NewGuid().ToString()
+        "files<<$delimiter" | Add-Content -LiteralPath $env:GITHUB_OUTPUT
+        $files | Add-Content -LiteralPath $env:GITHUB_OUTPUT
+        $delimiter | Add-Content -LiteralPath $env:GITHUB_OUTPUT
+    - name: Azure login
+      uses: azure/login@v3
+      with:
+        client-id: ${{ inputs.client-id }}
+        tenant-id: ${{ inputs.tenant-id }}
+        subscription-id: ${{ inputs.subscription-id }}
+    - name: Sign files with Azure Artifact Signing
+      uses: azure/artifact-signing-action@v2
+      with:
+        endpoint: ${{ inputs.endpoint }}
+        signing-account-name: ${{ inputs.signing-account-name }}
+        certificate-profile-name: ${{ inputs.certificate-profile-name }}
+        files: ${{ steps.files.outputs.files }}
+        file-digest: SHA256
+        timestamp-rfc3161: ${{ inputs.timestamp-url }}
+        timestamp-digest: SHA256
+        exclude-environment-credential: true
+        exclude-azure-cli-credential: false

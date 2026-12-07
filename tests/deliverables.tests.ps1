@@ -10,20 +10,21 @@ function Assert-Throws([scriptblock] $Script, [string] $Pattern) {
 $root = Join-Path ([System.IO.Path]::GetTempPath()) ([guid]::NewGuid().ToString())
 New-Item -ItemType Directory -Path $root | Out-Null
 try {
-	# Signing is opt-in and validates its configuration.
+	# Select only matching files, recursively, and fail rather than publish an unsigned result.
 	$sign = Join-Path $actions 'sign-files' 'sign-files.ps1'
 	$tree = Join-Path $root 'sign'
 	New-Item -ItemType Directory -Path (Join-Path $tree 'sub') -Force | Out-Null
 	foreach ($name in 'app.exe', 'sub/tool.EXE', 'sub/My.Lib.dll', 'sub/Third.Party.dll') { Set-Content -LiteralPath (Join-Path $tree $name) -Value 'x' }
-	$thumbprint = 'A' * 40
-	if (((& $sign -Directory $tree -SubjectName '') -join '') -notmatch 'not configured') { throw 'Signing must be skipped without a thumbprint or subject name.' }
-	Assert-Throws { & $sign -Directory $tree -Thumbprint 'abc' } 'thumbprint'
-	Assert-Throws { & $sign -Directory $tree -Thumbprint $thumbprint -TimestampUrl 'ftp://x' } 'timestamp'
-	$listed = @(& $sign -Directory $tree -Thumbprint $thumbprint -Patterns "*.exe`nMy.*.dll" -ListOnly | ForEach-Object { Split-Path $_ -Leaf })
+	$listed = @(& $sign -Directory $tree -Patterns "*.exe`nMy.*.dll" | ForEach-Object { Split-Path $_ -Leaf })
 	if (($listed -join ',') -ne 'app.exe,My.Lib.dll,tool.EXE' -and ($listed -join ',') -ne 'app.exe,tool.EXE,My.Lib.dll') { throw "Unexpected signing targets: $($listed -join ',')" }
-	$bySubject = @(& $sign -Directory $tree -ListOnly)
-	if ($bySubject.Count -ne 2) { throw 'The default subject name must select signing targets without a thumbprint.' }
+	$default = @(& $sign -Directory $tree)
+	if ($default.Count -ne 2) { throw 'The default signing pattern must select only executables.' }
 	if ($listed -contains 'Third.Party.dll') { throw 'Unmatched third-party dll must not be signed.' }
+	Assert-Throws { & $sign -Directory $tree -Patterns '' } 'pattern'
+	Assert-Throws { & $sign -Directory $tree -Patterns '*.msi' } 'No files matching'
+	Assert-Throws { & $sign -Directory (Join-Path $tree 'missing') } 'cannot find|does not exist|not find'
+	Set-Content -LiteralPath (Join-Path $tree 'bad,name.exe') -Value 'x'
+	Assert-Throws { & $sign -Directory $tree } 'commas or newlines'
 
 	# Deliverables are marked with kind and checksums, and verified before release.
 	$deliverables = Join-Path $root 'deliverables'

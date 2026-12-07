@@ -597,6 +597,33 @@ test('installer-only signing proceeds after rebuilding despite skipped binary si
   assert.equal(allowed(() => true, { 'rebuild-installers': { result: 'success' } }), false);
 });
 
+test('Azure signing jobs receive OIDC and the same account configuration', () => {
+  const codesign = fs.readFileSync(path.join(workflowsDirectory, 'codesign.yml'), 'utf8');
+  for (const job of ['sign-binaries', 'sign-installers']) {
+    const section = codesign.split(new RegExp(`^  ${job}:\\r?\\n`, 'm'))[1].split(/^  [a-z-]+:\r?\n/m)[0];
+    assert.match(section, /^    runs-on: windows-latest\r?$/m);
+    assert.match(section, /id-token: write/);
+    assert.match(section, /uses: leosac\/github-actions\/actions\/sign-files@main/);
+    for (const variable of ['AZURE_CLIENT_ID', 'AZURE_TENANT_ID', 'AZURE_SUBSCRIPTION_ID', 'AZURE_ARTIFACT_SIGNING_ENDPOINT', 'AZURE_ARTIFACT_SIGNING_ACCOUNT_NAME', 'AZURE_ARTIFACT_SIGNING_CERTIFICATE_PROFILE_NAME']) {
+      assert.ok(section.includes(`vars.${variable}`), `${job} must pass ${variable}`);
+    }
+  }
+  for (const source of [codesign, prerelease, workflow]) {
+    assert.doesNotMatch(source, /signing-runner/);
+  }
+  for (const source of [prerelease, workflow]) {
+    const section = source.split(/^  sign:\r?\n/m)[1].split(/^  [a-z-]+:\r?\n/m)[0];
+    assert.match(section, /id-token: write/);
+    assert.match(section, /uses: leosac\/github-actions\/\.github\/workflows\/codesign.yml@main/);
+  }
+  const action = fs.readFileSync(path.join(__dirname, '..', 'actions', 'sign-files', 'action.yml'), 'utf8');
+  assert.match(action, /uses: azure\/login@v3/);
+  assert.match(action, /uses: azure\/artifact-signing-action@v2/);
+  assert.match(action, /files: \$\{\{ steps\.files\.outputs\.files \}\}/);
+  assert.match(action, /timestamp-rfc3161: \$\{\{ inputs\.timestamp-url \}\}/);
+  assert.match(action, /exclude-environment-credential: true/);
+});
+
 for (const fixture of [
   { name: 'FTPS uploads a temporary file and renames it without exposing credentials', exit: 0 },
   { name: 'duplicate curl PATH entries select only the first executable', exit: 0, duplicateCurl: true },

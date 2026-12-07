@@ -102,11 +102,22 @@ Only marked **deliverables** reach a GitHub Release: NuGet packages (`.nupkg`/`.
 
 The workflow runs as separate jobs: **build** (your `runner`: restore, build, tests, NuGet upload, `dotnet publish`, WiX; uploads unsigned staging) and **package-deliverables** (Ubuntu: zips, marks deliverables, uploads `deliverables-unsigned-attempt-N`). Every commit therefore produces **unsigned** binaries and installers only. Each `.nupkg` and `.msi` is also uploaded as its own unzipped artifact (`archive: false`) for direct download from the run page; intermediate staging artifacts expire after one day (GitHub cannot hide artifacts). The reusable pieces can also be used independently: `actions/publish-binaries`, `actions/build-wix`, `actions/sign-files`, `actions/package-deliverables`, `actions/collect-deliverables` and `actions/verify-deliverables`.
 
-### Code signing (Certum EV)
+### Code signing (Azure Artifact Signing)
 
-Signing is a separate, on-demand run of `.github/workflows/codesign.yml`, so builds (and tag promotion triggers) are never blocked waiting for it. EV keys are not exportable, so it needs the certificate in the Windows certificate store of a **dedicated Windows runner** labelled `leosac-signing` by default (`signing-runner`; Certum SimplySign or the EV token connected) with Windows SDK `signtool.exe` and PowerShell 7 (`pwsh`). That runner only downloads, signs (`signtool sign /fd SHA256 /t <timestamp-url> /n Leosac <file>`; `signing-subject-name` overrides the name, and `signing-thumbprint` takes priority) and uploads; builds, zips, manifests and releases run elsewhere. Other inputs: `signing-patterns` (default `*.exe`, add for example `Product.*.dll`), `signing-timestamp-url` (default `http://time.certum.pl`), `signing-prepare-command`, `installer-runner` (default `windows-latest`), `projects`, `installers` and `version` (same values as the build).
+`.github/workflows/codesign.yml` signs with [Azure Artifact Signing](https://github.com/Azure/artifact-signing-action) using GitHub OIDC and Microsoft's RFC 3161 timestamp service. Configure the following **repository or organization Actions variables** in each consuming repository (not environment-only variables):
 
-Order of the signing run: (1) sign the published DLLs/EXEs on the signing runner; (2) rebuild the WiX installers on `installer-runner` from the signed binaries; (3) sign the MSI/EXE installers on the signing runner; (4) package signed deliverables as `deliverables-signed-attempt-N`. Unsigned artifacts stay on the build run, signed ones are on the signing run.
+| Variable | Value |
+| --- | --- |
+| `AZURE_CLIENT_ID` | Microsoft Entra application (client) ID |
+| `AZURE_TENANT_ID` | Entra tenant ID |
+| `AZURE_SUBSCRIPTION_ID` | Azure subscription ID |
+| `AZURE_ARTIFACT_SIGNING_ENDPOINT` | HTTPS regional endpoint for the account, e.g. `https://eus.codesigning.azure.net/` |
+| `AZURE_ARTIFACT_SIGNING_ACCOUNT_NAME` | Artifact Signing account name |
+| `AZURE_ARTIFACT_SIGNING_CERTIFICATE_PROFILE_NAME` | Certificate profile name |
+
+Create an Entra application and service principal, assign it the **Artifact Signing Certificate Profile Signer** role on the signing account, and configure GitHub [federated credentials](https://github.com/Azure/artifact-signing-action/blob/main/docs/OIDC.md) for the consuming repository and each caller ref/event that may sign. The signing jobs do not use a GitHub environment, so configure branch subjects for manual, scheduled and workflow-run callers rather than an environment subject. Restrict signing credentials and protect the relevant branches and workflows. Callers of `codesign.yml`, `prerelease.yml`, and `promote-release.yml` must grant `id-token: write` (including through nested reusable workflows), as well as `contents: read` and `actions: read`; the signing jobs alone request the Azure OIDC permission. This permission must be granted even when signing is disabled because the reusable workflow declares the signing job. No Azure client secret or dedicated signing machine is needed.
+
+Signing remains separate from the build. Order: (1) sign selected published binaries; (2) rebuild WiX installers on `installer-runner` from the signed binaries; (3) sign MSI/EXE installers; (4) package signed deliverables as `deliverables-signed-attempt-N`. Signing jobs use `windows-latest`. `signing-patterns` defaults to `*.exe` and accepts newline-separated filename wildcards such as `Product.*.dll`; a missing configuration or no matching files fails signing. `signing-timestamp-url` overrides the default `http://timestamp.acs.microsoft.com` with another RFC 3161 service. Unsigned artifacts stay on the build run, signed ones on the signing run.
 
 For (2) your WiX project must take the binaries to embed from the `SignedBinariesPath` MSBuild property when set (laid out as `<SignedBinariesPath>/<project name>/<runtime>/...`) instead of rebuilding them. Add a caller workflow on the default branch to launch signing manually:
 
@@ -122,6 +133,7 @@ on:
 permissions:
   contents: read
   actions: read
+  id-token: write
 jobs:
   sign:
     uses: leosac/github-actions/.github/workflows/codesign.yml@main
@@ -137,8 +149,6 @@ jobs:
 On tag builds signing stays available the same way, and promotion can sign for you: give `promote-release.yml` `sign: true` plus the same `projects`, `installers` and `signing-*` inputs, and it runs the signing workflow before the security checks and the single approval, then publishes the signed deliverables. If you already signed manually, pass that run as `signing-run-id` (and its workflow path as `signing-workflow`, default `.github/workflows/sign.yml`); promotion checks that it succeeded for the same commit and publishes its deliverables instead of signing again. Without `sign` or `signing-run-id`, unsigned deliverables are promoted. DLLs packed inside `.nupkg` files are not re-signed, and signing the inner MSIs/engine of a WiX bundle requires the project's own sign step.
 
 ## Manual release promotion
-
-> **Renamed:** `promote-nuget.yml` is now `promote-release.yml` and `actions/publish-nuget` is now `actions/publish-release`, since promotion also covers signing, binaries, installers and FTP, with NuGet packages optional. Update existing callers.
 
 The reusable workflow `.github/workflows/promote-release.yml` prepares an **existing successful tag build**, without rebuilding its packages. A caller-owned, environment-protected `publish` job invokes the shared `publish-release` composite action for nuget.org publication and the GitHub Release. Normal tag builds still publish to GitHub Packages as before. Promotion adds advisory dependency security reports and blocking package integrity checks. Existing callers must migrate to the two-job example below: without `prepare-only: true`, preparation fails explicitly rather than silently skipping publication.
 
@@ -209,7 +219,7 @@ Configure the `publish` **environment in the consuming repository** before runni
 
 - Set the **repository or organization Actions variable** `NUGET_USER` to the nuget.org **username of the person who created the Trusted Publishing policy** (profile name, not email or necessarily the package/policy owner). If it is organization-scoped, allow the consuming repository access. Use an Actions variable rather than an environment-only variable because the preparation input is evaluated before the publishing environment is entered.
 - On **nuget.org > Trusted Publishing**, add a GitHub policy for the **consuming repository's owner and name**, the caller's workflow **filename only** (`promote.yml` in this example, not `.github/workflows/promote.yml` or the shared `promote-release.yml`), and environment `publish`. Select the appropriate package owner, package ID glob and publish scopes. For WpfApp: owner `leosac`, repository `wpfapp`, workflow `promote.yml`, environment `publish`. See [NuGet Trusted Publishing](https://learn.microsoft.com/en-us/nuget/nuget-org/trusted-publishing). NuGet currently rejects OIDC login inside a reusable workflow from another repository because it validates `job_workflow_ref`; the caller-owned publish job and composite action are essential ([NuGet/NuGetGallery#11000](https://github.com/NuGet/NuGetGallery/issues/11000)). Do not replace that job with a cross-repository reusable publishing workflow.
-- No long-lived API-key secret is required. The protected publishing job uses `NuGet/login@v1.2.0` to exchange a GitHub OIDC token for a temporary API key immediately before pushing. The temporary key is valid for one hour; login or policy errors block publication without falling back to a stored key. The caller must grant `id-token: write`; only the reusable workflow's publishing job requests it. Remove any old `NUGET_API_KEY` secret and revoke the old API key after confirming a successful Trusted Publishing run.
+- No long-lived API-key secret is required. The protected publishing job uses `NuGet/login@v1.2.0` to exchange a GitHub OIDC token for a temporary API key immediately before pushing. The temporary key is valid for one hour; login or policy errors block publication without falling back to a stored key. The caller must grant `id-token: write` for publishing and the optional signing jobs. Remove any old `NUGET_API_KEY` secret and revoke the old API key after confirming a successful Trusted Publishing run.
 - Under **Settings > Environments > publish > Required reviewers**, select the release approver(s), and configure deployment branch restrictions for the default branch. The `workflow_run` path checks that a required-reviewer rule with at least one reviewer exists and fails explicitly if it is missing or cannot be read; it must not silently publish automatically. Merely naming an environment does **not** configure reviewers. GitHub plan/repository visibility may limit reviewer protection features; if unavailable, omit `workflow_run` and keep the explicit `workflow_dispatch` fallback. Protect the caller and shared workflow branches; review their changes as publishing code.
 - Package `RepositoryUrl` must identify the consuming repository. Versions must already be correct in the original build; the workflow neither rewrites versions nor rebuilds packages. All packages must be publishable to nuget.org under the configured Trusted Publishing policy. Private repositories may require a first successful publication within the policy's seven-day activation window; check its status on nuget.org.
 
@@ -253,6 +263,7 @@ permissions:
   contents: read
   actions: read
   packages: write
+  id-token: write
 jobs:
   weekly:
     uses: leosac/github-actions/.github/workflows/prerelease.yml@main
@@ -265,7 +276,7 @@ jobs:
       docker: true
 ```
 
-It builds with `dotnet.yml` (including tests), signs with `codesign.yml` on the dedicated signing runner, then FTP and Docker jobs publish using a separate **`weekly`** environment. Set `FTP_HOST`, `FTP_USERNAME`, and `DOCKERHUB_USERNAME` as environment variables and `FTP_PASSWORD` and `DOCKERHUB_TOKEN` as environment secrets; `FTP_PORT` is an optional variable (default 21). For compatibility, the host, usernames, and port also fall back to secrets of the same names when the corresponding variables are unset. Create the environment without required reviewers, restrict its deployment branches to the default branch, and use credentials limited to the weekly locations (FTP directory, Docker repository). Leave `solution` empty for Docker-only weekly builds. Scheduled workflows run only on the default branch and GitHub disables them after 60 days without repository activity.
+It builds with `dotnet.yml` (including tests), signs with `codesign.yml` using Azure Artifact Signing, then FTP and Docker jobs publish using a separate **`weekly`** environment. Set `FTP_HOST`, `FTP_USERNAME`, and `DOCKERHUB_USERNAME` as environment variables and `FTP_PASSWORD` and `DOCKERHUB_TOKEN` as environment secrets; `FTP_PORT` is an optional variable (default 21). For compatibility, the host, usernames, and port also fall back to secrets of the same names when the corresponding variables are unset. Create the environment without required reviewers, restrict its deployment branches to the default branch, and use credentials limited to the weekly locations (FTP directory, Docker repository). Leave `solution` empty for Docker-only weekly builds. Scheduled workflows run only on the default branch and GitHub disables them after 60 days without repository activity.
 
 ### Snapshot builds
 
@@ -291,6 +302,7 @@ permissions:
   contents: read
   actions: read
   packages: write
+  id-token: write
 jobs:
   snapshot:
     uses: leosac/github-actions/.github/workflows/prerelease.yml@main
