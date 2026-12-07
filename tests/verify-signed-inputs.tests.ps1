@@ -22,11 +22,23 @@ try {
 	$zip = Join-Path $build 'test.zip'
 	Compress-Archive -Path (Join-Path $metadata 'wix-ir.json') -DestinationPath $zip
 	Move-Item -LiteralPath $zip -Destination (Join-Path $build 'test.wixpdb')
+	Set-Content -LiteralPath (Join-Path $build 'test.msi') -Value 'msi'
 	& $verify -BuildDirectory $build -SignedBinaries $signed -RequiredFiles @('worker/win-x64/worker.exe') | Out-Null
 	Assert-Throws { & $verify -BuildDirectory $build -SignedBinaries $signed -RequiredFiles @('worker/win-x64/other.dll') } 'did not embed'
 	Assert-Throws { & $verify -BuildDirectory $build -SignedBinaries $signed -RequiredFiles @('worker/win-x64/missing.exe') } 'does not exist'
 	Assert-Throws { & $verify -BuildDirectory $build -SignedBinaries $signed -RequiredFiles @('../outside.exe') } 'escapes'
-	Assert-Throws { & $verify -BuildDirectory $metadata -SignedBinaries $signed -RequiredFiles @('worker/win-x64/worker.exe') } 'Expected one WiX debug database'
+	Assert-Throws { & $verify -BuildDirectory $metadata -SignedBinaries $signed -RequiredFiles @('worker/win-x64/worker.exe') } 'No installers found'
+
+	$localized = Join-Path $build 'fr-FR'
+	New-Item -ItemType Directory -Path $localized | Out-Null
+	Set-Content -LiteralPath (Join-Path $localized 'test.msi') -Value 'msi'
+	Assert-Throws { & $verify -BuildDirectory $build -SignedBinaries $signed -RequiredFiles @('worker/win-x64/worker.exe') } 'Missing WiX debug database'
+	Copy-Item -LiteralPath (Join-Path $build 'test.wixpdb') -Destination (Join-Path $localized 'test.wixpdb')
+	& $verify -BuildDirectory $build -SignedBinaries $signed -RequiredFiles @('worker/win-x64/worker.exe') | Out-Null
+	@{ sections = @(@{ symbols = @(@{ type = 'File'; fields = @(@{ data = @{ path = $other } }) }) }) } | ConvertTo-Json -Depth 10 | Set-Content -LiteralPath (Join-Path $metadata 'wix-ir.json')
+	Compress-Archive -Path (Join-Path $metadata 'wix-ir.json') -DestinationPath $zip
+	Move-Item -LiteralPath $zip -Destination (Join-Path $localized 'test.wixpdb') -Force
+	Assert-Throws { & $verify -BuildDirectory $build -SignedBinaries $signed -RequiredFiles @('worker/win-x64/worker.exe') } 'did not embed'
 
 	$script:database = Join-Path $build 'test.wixpdb'
 	function dotnet {
