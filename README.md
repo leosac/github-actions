@@ -10,7 +10,10 @@ To share project settings between build, snapshot and promotion callers, optiona
 {
   "solution": "Product.sln",
   "dotnetVersion": "10.0.x",
-  "packagePath": "src/Library/bin/Release/*.nupkg",
+  "packagePath": [
+    "src/Library/bin/Release/*.nupkg",
+    "src/Plugin/bin/Release/*.nupkg"
+  ],
   "projects": [{"name": "app", "project": "src/App/App.csproj", "runtimes": ["win-x64"]}],
   "installers": [{"name": "setup", "project": "Setup/Setup.wixproj", "properties": {"Platform": "x64"}, "signed-files": "all"}],
   "snapshotInstallerProperties": {"OutputName": "Setup-{version}"},
@@ -35,7 +38,7 @@ jobs:
       installers: ${{ needs.configuration.outputs.installers }}
 ```
 
-The loader checks out the consuming repository at the caller's ref, so ensure the configuration exists there. It exposes `solution`, `dotnet-version`, `package-path`, `projects`, `installers` and newline-separated `signing-patterns`; pass those needed to the corresponding build, prerelease or promotion workflow. `channel: snapshot` merges the optional `snapshotInstallerProperties` into every installer's `properties`; `build` and `release` leave them unchanged. Only `solution` is required. The defaults are `10.0.x`, empty `packagePath`, empty project and installer arrays, and `*.exe` for signing patterns. `config-path` optionally selects another repository-relative JSON file. Project and installer definitions use the same schema as the build and signing workflows, including optional `signed-files` checks described below. Keep the loader's caller and configuration protected: promotion uses the caller's configuration while rebuilding the verified release commit.
+The loader checks out the consuming repository at the caller's ref, so ensure the configuration exists there. It exposes `solution`, `dotnet-version`, `package-path`, `projects`, `installers` and newline-separated `signing-patterns`; pass those needed to the corresponding build, prerelease or promotion workflow. `packagePath` accepts either a single glob string or an array of nonempty single-line glob strings; arrays are passed downstream as newline-separated globs. `channel: snapshot` merges the optional `snapshotInstallerProperties` into every installer's `properties`; `build` and `release` leave them unchanged. Only `solution` is required. The defaults are `10.0.x`, empty `packagePath`, empty project and installer arrays, and `*.exe` for signing patterns. `config-path` optionally selects another repository-relative JSON file. Project and installer definitions use the same schema as the build and signing workflows, including optional `signed-files` checks described below. Keep the loader's caller and configuration protected: promotion uses the caller's configuration while rebuilding the verified release commit.
 
 ## .NET library workflow
 

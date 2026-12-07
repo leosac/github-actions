@@ -44,6 +44,12 @@ test('loads the same projects and signed-file verification for every channel', (
   }
 });
 
+test('package path arrays become newline-separated globs while strings remain supported', () => {
+  const config = { ...fixture, packagePath: ['Library/bin/Release/*.nupkg', 'Plugin/bin/Release/*.nupkg'] };
+  assert.equal(run(config)['package-path'], 'Library/bin/Release/*.nupkg\nPlugin/bin/Release/*.nupkg');
+  assert.equal(run({ ...fixture, packagePath: [] })['package-path'], '');
+});
+
 test('automatic verification survives configuration loading and receives the signing patterns', () => {
   const config = { ...fixture, installers: [{ ...fixture.installers[0], 'signed-files': 'all' }] };
   for (const channel of ['build', 'snapshot', 'release']) {
@@ -70,6 +76,8 @@ test('invalid configuration fails rather than producing partial outputs', () => 
     [fixture, 'build', '../config.json', /relative to the repository/],
     [{}, 'build', 'config.json', /solution is required/],
     [{ solution: 'a', projects: {} }, 'build', 'config.json', /projects must be an array/],
+    [{ ...fixture, packagePath: ['valid.nupkg', ''] }, 'build', 'config.json', /packagePath array entries/],
+    [{ ...fixture, packagePath: ['bad\npattern'] }, 'build', 'config.json', /packagePath array entries/],
     [{ ...fixture, signingPatterns: [] }, 'build', 'config.json', /Signing patterns/],
     [{ ...fixture, signingPatterns: ['bad\npattern'] }, 'build', 'config.json', /Signing patterns/],
     [{ ...fixture, snapshotInstallerProperties: null }, 'snapshot', 'config.json', /snapshotInstallerProperties/],
