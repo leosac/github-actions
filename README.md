@@ -101,7 +101,7 @@ The checkout inside this reusable workflow retrieves the **calling repository**.
 
 ### Solutions with multiple libraries and test projects
 
-Omit `test-target` to run `dotnet test` on the entire `solution`. All included test projects must use the selected runner; their TRX counts are aggregated in the summary, and each coverage report is retained separately. A failure in any test project fails the job and prevents publication. Raw coverage reports are not merged into a solution-wide coverage percentage.
+Omit `test-target` to run `dotnet test` on the entire `solution`. All included test projects must use the selected runner; their TRX counts are aggregated in the summary, and each coverage report is retained separately. A failure in any test project fails the job and prevents publication. Raw coverage reports are not merged into a solution-wide coverage percentage. When `dotnet test` succeeds without producing any TRX report (for example, a solution with no test projects), the job emits a warning and skips the test summary and the test/coverage artifact upload instead of failing.
 
 For VSTest, use a common `test-settings` file whose assembly filters include all libraries you want to measure, or omit it for default collection. For MTP, use each project's Coverlet configuration. `package-path` accepts multiline artifact globs, for example:
 

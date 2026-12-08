@@ -148,14 +148,21 @@ jobs:
             default { throw "Unsupported test-runner '$env:TEST_RUNNER'. Expected vstest or mtp." }
           }
           dotnet test @testArguments
-          exit $LASTEXITCODE
+          $testExitCode = $LASTEXITCODE
+          $hasResults = (Test-Path -LiteralPath 'TestResults') -and
+            [bool](Get-ChildItem -LiteralPath 'TestResults' -Filter '*.trx' -File -Recurse | Select-Object -First 1)
+          "has-results=$($hasResults.ToString().ToLowerInvariant())" | Add-Content -LiteralPath $env:GITHUB_OUTPUT -Encoding utf8
+          if (-not $hasResults -and $testExitCode -eq 0) {
+            Write-Output '::warning title=No tests::dotnet test produced no TRX report; skipping test summary and report upload.'
+          }
+          exit $testExitCode
       - name: Summarize test results
-        if: always() && steps.test.outcome != 'skipped'
+        if: always() && steps.test.outputs.has-results == 'true'
         uses: leosac/github-actions/actions/test-summary@main
         with:
           results-directory: TestResults
       - name: Upload test and coverage reports
-        if: always()
+        if: always() && steps.test.outputs.has-results == 'true'
         uses: actions/upload-artifact@v7.0.2
         with:
           name: test-and-coverage-${{ inputs.runner }}-attempt-${{ github.run_attempt }}
