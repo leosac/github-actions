@@ -28,8 +28,9 @@ function fixture(eventName = 'workflow_run') {
   const calls = [];
   const env = {
     BUILD_RUN_ID: '123', RELEASE_TAG: '', BUILD_SHA: 'commit', BUILD_ATTEMPT: '2',
-    BUILD_WORKFLOW: '.github/workflows/build.yml', PROMOTION_ENVIRONMENT: 'publish', PREPARE_ONLY: 'true'
+    BUILD_WORKFLOW: '.github/workflows/build.yml', PROMOTION_ENVIRONMENT: 'publish', PREPARE_ONLY: 'true', REQUIRE_APPROVAL: 'true'
   };
+  const warnings = [];
   const context = {
     eventName, ref: 'refs/heads/main', repo: { owner: 'leosac', repo: 'library' },
     payload: { workflow_run: { id: 123, run_attempt: 2 } }
@@ -48,7 +49,7 @@ function fixture(eventName = 'workflow_run') {
     addHeading() { return this; }, addLink() { return this; }, addRaw() { return this; },
     async write() { calls.push('summary'); }
   };
-  const core = { setOutput(name, value) { outputs[name] = value; }, notice(value) { notices.push(value); }, summary };
+  const core = { setOutput(name, value) { outputs[name] = value; }, notice(value) { notices.push(value); }, warning(value) { warnings.push(value); }, summary };
   const github = { rest: {
     repos: {
       async get() { return { data: { default_branch: 'main' } }; },
@@ -65,7 +66,7 @@ function fixture(eventName = 'workflow_run') {
     return { readFileSync(file) { assert.equal(file, 'provenance/build.json'); return JSON.stringify(provenance); } };
   };
   return {
-    outputs, notices, calls, env, context, run, provenance, environment, github,
+    outputs, notices, warnings, calls, env, context, run, provenance, environment, github,
     source: () => verifySource(github, context, core, mockRequire, { env }),
     verify: () => verifyProvenance(github, context, core, mockRequire, { env })
   };
@@ -102,6 +103,33 @@ test('manual dispatch remains supported without changing its approval requiremen
   await f.verify();
   assert.equal(f.outputs.tag, 'v1.0');
   assert.ok(!f.calls.includes('environment'));
+});
+
+test('opt-out of approval promotes workflow_run builds without reviewers and warns', async () => {
+  const f = fixture();
+  f.env.REQUIRE_APPROVAL = 'false';
+  f.environment.protection_rules = [];
+  await f.source();
+  await f.verify();
+  assert.equal(f.outputs.tag, 'v1.0');
+  assert.deepEqual(f.calls, ['tag', 'summary']);
+  assert.equal(f.warnings.length, 1);
+  assert.match(f.warnings[0], /Unattended promotion/);
+});
+
+test('opt-out of approval leaves manual dispatch unchanged', async () => {
+  const f = fixture('workflow_dispatch');
+  f.env.REQUIRE_APPROVAL = 'false';
+  await f.source();
+  await f.verify();
+  assert.equal(f.outputs.tag, 'v1.0');
+  assert.ok(!f.calls.includes('environment'));
+  assert.deepEqual(f.warnings, []);
+});
+
+test('approval requirement is wired from the workflow input and defaults to required', () => {
+  assert.match(workflow, /REQUIRE_APPROVAL: \$\{\{ inputs\.require-approval \}\}/);
+  assert.match(workflow, /require-approval:\r?\n\s+description:[^\r\n]*\r?\n\s+type: boolean\r?\n\s+default: true/);
 });
 
 for (const [name, change, error] of [

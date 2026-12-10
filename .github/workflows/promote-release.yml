@@ -30,6 +30,10 @@ on:
         description: Protected GitHub environment matched by the NuGet Trusted Publishing policy.
         type: string
         default: publish
+      require-approval:
+        description: Require a required-reviewers rule on the environment for workflow_run promotion. Set false only where reviewers are unavailable (e.g. private repos on GitHub Team); the tag push then authorizes publication.
+        type: boolean
+        default: true
       nuget-user:
         description: Deprecated; pass the NuGet username of the policy creator to the caller's publish job.
         type: string
@@ -142,6 +146,7 @@ jobs:
           BUILD_ATTEMPT: ${{ steps.source.outputs.attempt }}
           BUILD_WORKFLOW: ${{ inputs.build-workflow }}
           PROMOTION_ENVIRONMENT: ${{ inputs.environment }}
+          REQUIRE_APPROVAL: ${{ inputs.require-approval }}
         with:
           script: |
             const fs = require('fs');
@@ -161,14 +166,20 @@ jobs:
             let object = (await github.rest.git.getRef({owner, repo, ref: `tags/${tag}`})).data.object;
             for (let depth = 0; object.type === 'tag' && depth < 10; depth++) object = (await github.rest.git.getTag({owner, repo, tag_sha: object.sha})).data.object;
             if (object.type !== 'commit' || object.sha !== process.env.BUILD_SHA) throw new Error('The tag does not point to the selected build commit.');
-            if (context.eventName === 'workflow_run') {
+            const unattended = context.eventName === 'workflow_run' && process.env.REQUIRE_APPROVAL === 'false';
+            if (unattended) {
+              core.warning('Unattended promotion: no reviewer approval is required; the tag push authorizes publication. Restrict tag creation with a tag ruleset.');
+            } else if (context.eventName === 'workflow_run') {
               const {data: environment} = await github.rest.repos.getEnvironment({owner, repo, environment_name: process.env.PROMOTION_ENVIRONMENT});
               if (!environment.protection_rules?.some(rule => rule.type === 'required_reviewers' && rule.reviewers?.length > 0)) {
-                throw new Error('Configure required reviewers on the promotion environment before enabling workflow_run promotion. Publishing must remain manually approved.');
+                throw new Error('Configure required reviewers on the promotion environment before enabling workflow_run promotion, or set require-approval: false to accept unattended publishing. Publishing must otherwise remain manually approved.');
               }
             }
             core.setOutput('tag', tag);
-            await core.summary.addHeading('Release promotion').addLink('Source build', `https://github.com/${repository}/actions/runs/${process.env.BUILD_RUN_ID}`).addRaw('\n\nAfter dependency checks, approve the publishing job using **Review deployments**. No build ID or tag needs to be entered.\n').write();
+            const next = unattended
+              ? '\n\nAfter dependency checks, publishing proceeds automatically (require-approval: false).\n'
+              : '\n\nAfter dependency checks, approve the publishing job using **Review deployments**. No build ID or tag needs to be entered.\n';
+            await core.summary.addHeading('Release promotion').addLink('Source build', `https://github.com/${repository}/actions/runs/${process.env.BUILD_RUN_ID}`).addRaw(next).write();
 
   sign:
     needs: verify
