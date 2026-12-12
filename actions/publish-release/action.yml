@@ -115,7 +115,7 @@ runs:
           const sections = new Map([...categories, other].map(c => [c.title, []]));
           const previous = releases.filter(r => !r.draft && r.tag_name !== tag).sort((a, b) => new Date(b.created_at) - new Date(a.created_at))[0];
           const commits = previous
-            ? await github.paginate(github.rest.repos.compareCommitsWithBasehead, {owner, repo, basehead: `${previous.tag_name}...${tag}`, per_page: 100})
+            ? await github.paginate(github.rest.repos.compareCommitsWithBasehead, {owner, repo, basehead: `${previous.tag_name}...${tag}`, per_page: 100}, response => response.data.commits)
             : (await github.rest.repos.listCommits({owner, repo, sha: process.env.BUILD_SHA, per_page: 100})).data;
           const seen = new Set();
           for (const c of commits) {
