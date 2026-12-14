@@ -51,6 +51,14 @@ on:
         description: Pass the `version` input to build and publish as -p:Version (stamps assemblies and NuGet packages); requires `version`.
         type: boolean
         default: false
+      artifact-retention-days:
+        description: Days to keep artifacts of non-tag builds, test reports and the unzipped direct-download copies (0 = repository setting).
+        type: number
+        default: 7
+      release-artifact-retention-days:
+        description: Days to keep NuGet, deliverable and provenance artifacts of tag builds; promotion downloads them from the tag build run, so keep this above the delay before promotion (0 = repository setting).
+        type: number
+        default: 30
 
 permissions:
   contents: read
@@ -106,6 +114,7 @@ jobs:
         uses: actions/upload-artifact@v7.0.2
         with:
           name: build-provenance-attempt-${{ github.run_attempt }}
+          retention-days: ${{ startsWith(github.ref, 'refs/tags/') && inputs.release-artifact-retention-days || inputs.artifact-retention-days }}
           path: build-provenance/build.json
           if-no-files-found: error
       - name: Upload NuGet packages
@@ -113,6 +122,7 @@ jobs:
         uses: actions/upload-artifact@v7.0.2
         with:
           name: nuget-${{ inputs.runner }}-attempt-${{ github.run_attempt }}
+          retention-days: ${{ startsWith(github.ref, 'refs/tags/') && inputs.release-artifact-retention-days || inputs.artifact-retention-days }}
           path: ${{ inputs.package-path }}
           if-no-files-found: error
       - name: Test and collect coverage
@@ -166,6 +176,7 @@ jobs:
         uses: actions/upload-artifact@v7.0.2
         with:
           name: test-and-coverage-${{ inputs.runner }}-attempt-${{ github.run_attempt }}
+          retention-days: ${{ inputs.artifact-retention-days }}
           path: |
             TestResults/**/*.trx
             TestResults/**/coverage.cobertura*.xml
@@ -227,6 +238,7 @@ jobs:
         with:
           name: deliverables-unsigned-attempt-${{ github.run_attempt }}
           path: deliverables
+          retention-days: ${{ startsWith(github.ref, 'refs/tags/') && inputs.release-artifact-retention-days || inputs.artifact-retention-days }}
           if-no-files-found: error
 
   list-direct-files:
@@ -281,6 +293,7 @@ jobs:
         with:
           path: direct/${{ matrix.file }}
           archive: false
+          retention-days: ${{ inputs.artifact-retention-days }}
           if-no-files-found: error
 
 

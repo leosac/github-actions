@@ -40,6 +40,14 @@ on:
         description: RFC 3161 timestamp server URL.
         type: string
         default: http://timestamp.acs.microsoft.com
+      artifact-retention-days:
+        description: Days to keep the signed deliverables; promotion may download them from this run later via signing-run-id (0 = repository setting).
+        type: number
+        default: 30
+      direct-retention-days:
+        description: Days to keep the unzipped direct-download copies of installers and packages (0 = repository setting).
+        type: number
+        default: 7
 
 permissions:
   contents: read
@@ -209,6 +217,7 @@ jobs:
         with:
           name: deliverables-signed-attempt-${{ github.run_attempt }}
           path: deliverables
+          retention-days: ${{ inputs.artifact-retention-days }}
           if-no-files-found: error
 
   list-direct-files:
@@ -251,4 +260,5 @@ jobs:
         with:
           path: direct/${{ matrix.file }}
           archive: false
+          retention-days: ${{ inputs.direct-retention-days }}
           if-no-files-found: error

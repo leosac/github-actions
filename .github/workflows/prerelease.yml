@@ -209,6 +209,7 @@ jobs:
       installer-runner: ${{ inputs.installer-runner }}
       signing-patterns: ${{ inputs.signing-patterns }}
       signing-timestamp-url: ${{ inputs.signing-timestamp-url }}
+      artifact-retention-days: 7
 
   ready:
     needs: [prepare, build, sign]

@@ -277,6 +277,7 @@ jobs:
         uses: actions/upload-artifact@v7.0.2
         with:
           name: promotion-security-reports-attempt-${{ github.run_attempt }}
+          retention-days: 30
           path: promotion-reports
           if-no-files-found: ignore
       - name: Upload checked packages
@@ -284,6 +285,7 @@ jobs:
         uses: actions/upload-artifact@v7.0.2
         with:
           name: promotion-checked-packages-attempt-${{ github.run_attempt }}
+          retention-days: 30
           path: promotion-packages
           if-no-files-found: error
       - name: Upload checked deliverables
@@ -291,5 +293,6 @@ jobs:
         uses: actions/upload-artifact@v7.0.2
         with:
           name: promotion-checked-deliverables-attempt-${{ github.run_attempt }}
+          retention-days: 30
           path: promotion-deliverables
           if-no-files-found: error
